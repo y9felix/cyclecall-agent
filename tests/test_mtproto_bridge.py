@@ -319,3 +319,19 @@ async def test_raw_invoke_allowed_and_blocked(tmp_path: Path):
                     assert resp.status == 403
     finally:
         await bridge.stop()
+
+
+def test_serialize_preserves_tl_core_list():
+    from io import BytesIO
+    from pyrogram.raw import types
+    from pyrogram.raw.core import TLObject
+    from cyclecall_agent.mtproto_bridge import _serialize
+
+    raw_bytes = types.messages.SavedGifs(
+        hash=123,
+        gifs=[types.DocumentEmpty(id=456)],
+    ).write()
+    decoded = TLObject.read(BytesIO(raw_bytes))
+    serialized = _serialize(decoded)
+    assert serialized["hash"] == 123
+    assert serialized["gifs"] == [{"id": 456, "_type": "types.DocumentEmpty"}]

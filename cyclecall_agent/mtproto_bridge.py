@@ -168,14 +168,16 @@ def _serialize(value: Any, ancestors: frozenset[int] = frozenset()) -> Any:
         return {
             key: _serialize(attr_value, next_ancestors)
             for key, attr_value in vars(value).items()
-            if not key.startswith("_") and not callable(attr_value)
+            if not key.startswith("_")
+            and not inspect.ismethod(attr_value)
+            and not inspect.isfunction(attr_value)
         }
     if hasattr(value, "__slots__"):
         out: dict[str, Any] = {}
         for slot in value.__slots__:
             if isinstance(slot, str) and not slot.startswith("_") and hasattr(value, slot):
                 attr_value = getattr(value, slot)
-                if not callable(attr_value):
+                if not inspect.ismethod(attr_value) and not inspect.isfunction(attr_value):
                     out[slot] = _serialize(attr_value, next_ancestors)
         if hasattr(value, "QUALNAME"):
             out["_type"] = value.QUALNAME
