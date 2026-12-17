@@ -43,6 +43,10 @@ class _FakeClient:
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict]] = []
 
+    async def invoke(self, query):
+        self.calls.append(("invoke", {"query": getattr(query, "QUALNAME", type(query).__name__)}))
+        return {"gifs": []}
+
     async def get_chat(self, chat_id: int | str, force_full: bool = True):
         self.calls.append(("get_chat", {"chat_id": chat_id, "force_full": force_full}))
         return _FakeChat(
@@ -285,5 +289,33 @@ async def test_cli_uses_xdg_runtime_dir_default(tmp_path: Path):
         rc, out, err = await _run_cli("call", "get_me", env=env)
         assert rc == 0, err
         assert json.loads(out)["result"]["id"] == 67840493
+    finally:
+        await bridge.stop()
+
+
+async def test_raw_invoke_allowed_and_blocked(tmp_path: Path):
+    socket_path = tmp_path / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        async with _unix_session(socket_path) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "raw_invoke",
+                    "kwargs": {"fn": "messages.GetSavedGifs", "kwargs": {"hash": 0}},
+                },
+            ) as resp:
+                assert resp.status == 200
+                payload = await resp.json()
+                assert payload["result"] == {"gifs": []}
+
+            for blocked in ("auth.LogOut", "account.DeleteAccount", "payments.SendPaymentForm"):
+                async with session.post(
+                    "http://localhost/call",
+                    json={"method": "raw_invoke", "kwargs": {"fn": blocked, "kwargs": {}}},
+                ) as resp:
+                    assert resp.status == 403
     finally:
         await bridge.stop()

@@ -10,7 +10,7 @@ from pathlib import Path, PurePath
 from typing import Any
 
 from aiohttp import web
-from pyrogram import Client
+from pyrogram import Client, raw
 
 
 ALLOWED_METHODS: tuple[str, ...] = (
@@ -71,6 +71,62 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "join_chat",
     "leave_chat",
     "download_media",
+    "get_favorite_stickers",
+    "get_recent_stickers",
+    "get_sticker_set",
+    "search_stickers",
+    "search_sticker_sets",
+    "get_custom_emoji_stickers",
+    "get_media_group",
+    "get_scheduled_messages",
+    "get_chat_history_count",
+    "get_chat_members_count",
+    "get_chat_photos",
+    "get_similar_channels",
+    "search_contacts",
+    "search_posts",
+    "translate_text",
+    "translate_message_text",
+    "summarize_message",
+    "send_dice",
+    "send_location",
+    "send_contact",
+    "send_venue",
+    "send_web_page",
+    "send_cached_media",
+    "edit_message_caption",
+    "edit_message_media",
+    "edit_message_reply_markup",
+    "forward_media_group",
+    "stop_poll",
+    "retract_vote",
+    "read_mentions",
+    "read_reactions",
+    "archive_chats",
+    "unarchive_chats",
+    "add_to_gifs",
+    "get_top_chats",
+    "get_all_stories",
+    "get_chat_stories",
+    "get_stories",
+    "view_stories",
+    "view_messages",
+    "send_chat_action",
+    "raw_invoke",
+)
+
+_BLOCKED_RAW_PREFIXES = ("auth.", "payments.")
+_BLOCKED_RAW_FUNCTIONS = frozenset(
+    {
+        "account.DeleteAccount",
+        "account.ResetAuthorizations",
+        "account.SetAccountTTL",
+        "account.ChangeAuthorizationSettings",
+        "account.UpdatePasswordSettings",
+        "account.ResetPassword",
+        "account.ConfirmPhone",
+        "account.SendConfirmPhoneCode",
+    }
 )
 
 _ALLOWED_METHOD_SET = frozenset(ALLOWED_METHODS)
@@ -114,10 +170,43 @@ def _serialize(value: Any, ancestors: frozenset[int] = frozenset()) -> Any:
             for key, attr_value in vars(value).items()
             if not key.startswith("_") and not callable(attr_value)
         }
+    if hasattr(value, "__slots__"):
+        out: dict[str, Any] = {}
+        for slot in value.__slots__:
+            if isinstance(slot, str) and not slot.startswith("_") and hasattr(value, slot):
+                attr_value = getattr(value, slot)
+                if not callable(attr_value):
+                    out[slot] = _serialize(attr_value, next_ancestors)
+        if hasattr(value, "QUALNAME"):
+            out["_type"] = value.QUALNAME
+        return out
     return str(value)
 
 
+def _resolve_raw_function(fn_name: str) -> Any:
+    if "." in fn_name:
+        ns_name, cls_name = fn_name.split(".", 1)
+        container = getattr(raw.functions, ns_name, None)
+    else:
+        cls_name = fn_name
+        container = raw.functions
+    if container is None:
+        return None
+    return getattr(container, cls_name, None)
+
+
+def _is_raw_blocked(fn_name: str) -> bool:
+    if fn_name in _BLOCKED_RAW_FUNCTIONS:
+        return True
+    return any(fn_name.startswith(prefix) for prefix in _BLOCKED_RAW_PREFIXES)
+
+
 def _describe_method(client: Any, name: str) -> dict[str, str]:
+    if name == "raw_invoke":
+        return {
+            "signature": "(fn: str, kwargs: dict | None = None)",
+            "doc": "Invoke a raw MTProto TL function (e.g. 'messages.GetSavedGifs').",
+        }
     fn = getattr(client, name, None)
     kurigram_fn = getattr(Client, name, None)
     target = fn if fn is not None else kurigram_fn
@@ -191,6 +280,29 @@ class MtprotoBridge:
             kwargs = {}
         if not isinstance(kwargs, dict):
             return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
+
+        if method == "raw_invoke":
+            fn_name = kwargs.get("fn")
+            if not isinstance(fn_name, str) or not fn_name:
+                return web.json_response({"error": "Missing or invalid 'fn'"}, status=400)
+            if _is_raw_blocked(fn_name):
+                return web.json_response({"error": f"Raw function '{fn_name}' is not allowed"}, status=403)
+            tl_cls = _resolve_raw_function(fn_name)
+            if tl_cls is None:
+                return web.json_response({"error": f"Unknown raw function '{fn_name}'"}, status=400)
+            tl_kwargs = kwargs.get("kwargs")
+            if tl_kwargs is None:
+                tl_kwargs = {}
+            if not isinstance(tl_kwargs, dict):
+                return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
+            try:
+                tl_obj = tl_cls(**tl_kwargs)
+                result = await self._client.invoke(tl_obj)
+            except TypeError as exc:
+                return web.json_response({"error": f"TypeError: {exc}"}, status=400)
+            except Exception as exc:
+                return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            return web.json_response({"ok": True, "result": _serialize(result)})
 
         fn = getattr(self._client, method, None)
         if not callable(fn):
