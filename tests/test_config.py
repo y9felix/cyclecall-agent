@@ -14,7 +14,7 @@ def test_load_config_defaults_and_required_ids():
     assert cfg.session_path == Path("/home/felix/.local/share/cyclecall-agent/session")
     assert cfg.db_path == Path("/home/felix/.local/share/cyclecall-agent/state.db")
     assert cfg.scratch_dir == Path("/home/felix/.local/share/cyclecall-agent/scratch")
-    assert cfg.socket_path == Path(f"/run/user/{os.getuid()}/cyclecall-agent.sock")
+    assert cfg.socket_path == Path(f"/run/user/{os.getuid()}/cyclecall/mtproto.sock")
 
 
 def test_load_config_xdg_and_overrides():
@@ -31,7 +31,7 @@ def test_load_config_xdg_and_overrides():
     assert cfg.session_path == Path("/tmp/data/cyclecall-agent/session")
     assert cfg.db_path == Path("/tmp/data/cyclecall-agent/state.db")
     assert cfg.scratch_dir == Path("/tmp/data/cyclecall-agent/scratch")
-    assert cfg.socket_path == Path("/tmp/run/cyclecall-agent.sock")
+    assert cfg.socket_path == Path("/tmp/run/cyclecall/mtproto.sock")
 
     custom = load_config(
         {

@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
-from pyrogram.errors import FloodWait
+from pyrogram.errors import FloodWait, MessageNotModified
 
 from cyclecall_agent.agy_runner import AgyResult
 from cyclecall_agent.config import Config, DEFAULT_ALLOWED_USER_ID, DEFAULT_SELF_USER_ID
@@ -223,3 +223,87 @@ async def test_downloads_replied_media_and_passes_context(tmp_path: Path):
     assert "alice" in prompt
     assert "see attached report" in prompt
     assert str(downloaded_path) in prompt
+
+
+async def test_handles_non_downloadable_reply_media_value_error(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+
+    class _ValueErrorDownloadClient(_FakeClient):
+        async def download_media(self, message, file_name: str = "") -> str:
+            raise ValueError("This message doesn't contain any downloadable media")
+
+    client = _ValueErrorDownloadClient()
+    captured_prompts: list[str] = []
+
+    class _CaptureRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            captured_prompts.append(prompt)
+            return AgyResult(conversation_id="conv-web", text="ok", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_CaptureRunner())
+    replied_msg = SimpleNamespace(
+        id=90,
+        chat=SimpleNamespace(id=1001),
+        from_user=SimpleNamespace(id=99999, username="alice"),
+        text="https://example.com",
+        caption=None,
+        document=None,
+        photo=None,
+        video=None,
+        audio=None,
+        voice=None,
+        animation=None,
+        sticker=None,
+        video_note=None,
+        paid_media=None,
+        media="WEB_PAGE",
+    )
+    trigger_msg = _make_message(
+        message_id=91,
+        chat_id=1001,
+        text="раб summarize link",
+        reply_to_message=replied_msg,
+    )
+
+    await daemon.handle_message(client, trigger_msg)
+
+    assert len(captured_prompts) == 1
+    assert "downloaded_path" not in captured_prompts[0]
+    assert client.edited[-1]["text"] == "ok"
+
+
+async def test_ignores_message_not_modified_on_final_edit(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient(edit_side_effects=[MessageNotModified()])
+
+    class _Runner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            return AgyResult(conversation_id="conv-nm", text="final", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_Runner())
+    msg = _make_message(message_id=92, text="раб test")
+
+    await daemon.handle_message(client, msg)
+
+    assert store.get_conversation_id(1001, client.sent[0]["message_id"]) == "conv-nm"
+
+
+async def test_updates_placeholder_when_run_turn_raises(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _FailingRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise RuntimeError("subprocess crashed")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FailingRunner())
+    msg = _make_message(message_id=93, text="раб fail")
+
+    await daemon.handle_message(client, msg)
+
+    assert client.sent[0]["text"] == "..."
+    assert client.edited[-1]["text"] == "Error: subprocess crashed"
+    assert store.get_conversation_id(1001, client.sent[0]["message_id"]) is None

@@ -208,3 +208,92 @@ def test_extracts_replied_to_other_user_and_media():
             file_name="report.pdf",
         ),
     )
+
+
+def test_ignores_forum_topic_service_reply_to_self():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+    topic_created = SimpleNamespace(
+        id=100,
+        chat=SimpleNamespace(id=-100123),
+        from_user=SimpleNamespace(id=67840493, username="cyclecall"),
+        service=True,
+        text=None,
+        caption=None,
+        media=None,
+    )
+
+    msg_without_prefix = SimpleNamespace(
+        id=101,
+        chat=SimpleNamespace(id=-100123),
+        from_user=allowed,
+        text="just talking in topic",
+        caption=None,
+        topic_message=True,
+        message_thread_id=100,
+        reply_to_message=topic_created,
+        reply_to_message_id=100,
+    )
+    assert parse_trigger(msg_without_prefix) is None
+
+    msg_with_prefix = SimpleNamespace(
+        id=102,
+        chat=SimpleNamespace(id=-100123),
+        from_user=allowed,
+        text="раб hello",
+        caption=None,
+        topic_message=True,
+        message_thread_id=100,
+        reply_to_message=topic_created,
+        reply_to_message_id=100,
+    )
+    triggered = parse_trigger(msg_with_prefix)
+    assert triggered is not None
+    assert triggered.is_reply_to_self is False
+    assert triggered.reply_context is None
+    assert triggered.reply_to_message_id is None
+
+
+def test_ignores_outgoing_message_and_matches_outgoing_reply_target():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+
+    outgoing_msg = SimpleNamespace(
+        id=200,
+        chat=SimpleNamespace(id=-100123),
+        from_user=allowed,
+        outgoing=True,
+        text="раб self-echo",
+        caption=None,
+        message_thread_id=None,
+        reply_to_message=None,
+        reply_to_message_id=None,
+    )
+    assert parse_trigger(outgoing_msg) is None
+
+    dm_self_reply = SimpleNamespace(
+        id=201,
+        chat=SimpleNamespace(id=6323172),
+        from_user=None,
+        outgoing=True,
+        text="previous dm answer",
+        caption=None,
+        media=None,
+    )
+    reply_msg = _msg(
+        message_id=202,
+        chat_id=6323172,
+        from_user=allowed,
+        text="follow up in dm",
+        reply_to_message=dm_self_reply,
+        reply_to_message_id=201,
+    )
+    triggered = parse_trigger(reply_msg)
+    assert triggered is not None
+    assert triggered.is_reply_to_self is True
+    assert triggered.reply_to_message_id == 201
+
+
+def test_matches_russian_yo_in_topic_prefix():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+    triggered = parse_trigger(_msg(message_id=300, from_user=allowed, text="ёж раб привет"))
+    assert triggered is not None
+    assert triggered.prompt == "Use skill/topic 'ёж': привет"

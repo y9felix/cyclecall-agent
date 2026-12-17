@@ -6,7 +6,7 @@ from cyclecall_agent.config import DEFAULT_ALLOWED_USER_ID, DEFAULT_SELF_USER_ID
 
 
 _TRIGGER_RE = re.compile(
-    r"^(?:(?P<topic>[A-Za-zА-Яа-я0-9_-]+)\s+)?(?:раб|slave)\b[\s,:;-]*(?P<body>.*)$",
+    r"^(?:(?P<topic>[A-Za-zА-Яа-яЁё0-9_-]+)\s+)?(?:раб|slave)\b[\s,:;-]*(?P<body>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -85,6 +85,9 @@ def parse_trigger(
     allowed_user_id: int = DEFAULT_ALLOWED_USER_ID,
     self_user_id: int = DEFAULT_SELF_USER_ID,
 ) -> TriggeredMessage | None:
+    if getattr(message, "outgoing", False):
+        return None
+
     from_user = getattr(message, "from_user", None)
     if from_user is None or getattr(from_user, "id", None) != allowed_user_id:
         return None
@@ -96,9 +99,27 @@ def parse_trigger(
     raw_text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
     match = _TRIGGER_RE.match(raw_text)
 
+    thread_id = getattr(message, "message_thread_id", None)
+    reply_to_message_id = getattr(message, "reply_to_message_id", None)
     reply_msg = getattr(message, "reply_to_message", None)
+    if reply_to_message_id is None and reply_msg is not None:
+        reply_to_message_id = getattr(reply_msg, "id", None)
+
+    if reply_msg is not None and (
+        getattr(reply_msg, "service", False)
+        or (getattr(message, "topic_message", False) and thread_id is not None and reply_to_message_id == thread_id)
+    ):
+        reply_msg = None
+        reply_to_message_id = None
+
     reply_from = getattr(reply_msg, "from_user", None) if reply_msg is not None else None
-    is_reply_to_self = bool(reply_from is not None and getattr(reply_from, "id", None) == self_user_id)
+    is_reply_to_self = bool(
+        reply_msg is not None
+        and (
+            getattr(reply_msg, "outgoing", False)
+            or (reply_from is not None and getattr(reply_from, "id", None) == self_user_id)
+        )
+    )
 
     if match is None and not is_reply_to_self:
         return None
@@ -113,16 +134,12 @@ def parse_trigger(
     else:
         prompt = raw_text
 
-    reply_to_message_id = getattr(message, "reply_to_message_id", None)
-    if reply_to_message_id is None and reply_msg is not None:
-        reply_to_message_id = getattr(reply_msg, "id", None)
-
     reply_context = _extract_reply_context(reply_msg, chat.id) if reply_msg is not None else None
 
     return TriggeredMessage(
         chat_id=chat.id,
         message_id=message.id,
-        thread_id=getattr(message, "message_thread_id", None),
+        thread_id=thread_id,
         prompt=prompt,
         is_reply_to_self=is_reply_to_self,
         reply_to_message_id=reply_to_message_id,

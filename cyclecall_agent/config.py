@@ -40,7 +40,7 @@ class Config:
     allowed_user_id: int = DEFAULT_ALLOWED_USER_ID
     self_user_id: int = DEFAULT_SELF_USER_ID
     session_path: Path = field(default_factory=lambda: _default_data_dir() / "session")
-    socket_path: Path = field(default_factory=lambda: _default_runtime_dir() / "cyclecall-agent.sock")
+    socket_path: Path = field(default_factory=lambda: _default_runtime_dir() / "cyclecall" / "mtproto.sock")
     db_path: Path = field(default_factory=lambda: _default_data_dir() / "state.db")
     workspace_dir: Path = field(default_factory=Path.home)
     scratch_dir: Path = field(default_factory=lambda: _default_data_dir() / "scratch")
@@ -69,7 +69,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         allowed_user_id=_int_from_env(source, "ALLOWED_USER_ID", DEFAULT_ALLOWED_USER_ID),
         self_user_id=_int_from_env(source, "SELF_USER_ID", DEFAULT_SELF_USER_ID),
         session_path=_path_from_env(source, "SESSION_PATH", data_dir / "session"),
-        socket_path=_path_from_env(source, "SOCKET_PATH", runtime_dir / "cyclecall-agent.sock"),
+        socket_path=_path_from_env(source, "SOCKET_PATH", runtime_dir / "cyclecall" / "mtproto.sock"),
         db_path=_path_from_env(source, "DB_PATH", data_dir / "state.db"),
         workspace_dir=_path_from_env(source, "WORKSPACE_DIR", home),
         scratch_dir=_path_from_env(source, "SCRATCH_DIR", data_dir / "scratch"),

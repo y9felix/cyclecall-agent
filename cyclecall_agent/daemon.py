@@ -1,10 +1,11 @@
 import asyncio
+import logging
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from pyrogram import Client, idle
-from pyrogram.errors import FloodWait
+from pyrogram.errors import FloodWait, MessageNotModified
 from pyrogram.handlers import MessageHandler
 
 from cyclecall_agent.agy_runner import AgyRunner
@@ -15,6 +16,7 @@ from cyclecall_agent.triggers import TriggeredMessage, parse_trigger
 
 
 _MAX_FLOOD_RETRIES = 5
+logger = logging.getLogger(__name__)
 
 
 def split_telegram_text(text: str, limit: int = 4096) -> list[str]:
@@ -126,7 +128,11 @@ class CyclecallDaemon:
         else:
             target = f"{turn_dir}/"
 
-        downloaded = await client.download_media(reply_msg, file_name=target)
+        try:
+            downloaded = await client.download_media(reply_msg, file_name=target)
+        except ValueError as exc:
+            logger.warning("Skipping non-downloadable reply media: %s", exc)
+            return None
         return str(downloaded) if downloaded else None
 
     async def handle_message(self, client: Any, message: Any) -> None:
@@ -185,29 +191,40 @@ class CyclecallDaemon:
                 except FloodWait as exc:
                     wait_seconds = float(getattr(exc, "value", 0) or 0)
                     flood_until = loop.time() + wait_seconds
+                except MessageNotModified:
+                    return
                 except Exception:
                     return
                 else:
                     last_edit_at = loop.time()
                     last_sent_text = preview
 
-        result = await self.runner.run_turn(
-            prompt=full_prompt,
-            conversation_id=conversation_id,
-            on_text=on_text,
-        )
+        try:
+            result = await self.runner.run_turn(
+                prompt=full_prompt,
+                conversation_id=conversation_id,
+                on_text=on_text,
+            )
+        except Exception as exc:
+            logger.exception("run_turn failed")
+            final_text = f"Error: {exc}"
+            result = None
+        else:
+            final_text = _format_final_text(result.status, result.text, result.error)
 
-        final_text = _format_final_text(result.status, result.text, result.error)
         chunks = split_telegram_text(final_text, limit=4096)
 
         if chunks[0] != last_sent_text:
-            await _call_with_floodwait(
-                lambda: client.edit_message_text(
-                    chat_id=triggered.chat_id,
-                    message_id=placeholder.id,
-                    text=chunks[0],
+            try:
+                await _call_with_floodwait(
+                    lambda: client.edit_message_text(
+                        chat_id=triggered.chat_id,
+                        message_id=placeholder.id,
+                        text=chunks[0],
+                    )
                 )
-            )
+            except MessageNotModified:
+                pass
 
         sent_message_ids = [placeholder.id]
         for chunk in chunks[1:]:
@@ -221,7 +238,7 @@ class CyclecallDaemon:
             if sent_msg is not None:
                 sent_message_ids.append(sent_msg.id)
 
-        if result.conversation_id:
+        if result is not None and result.conversation_id:
             for msg_id in sent_message_ids:
                 self.store.save_mapping(triggered.chat_id, msg_id, result.conversation_id)
 
