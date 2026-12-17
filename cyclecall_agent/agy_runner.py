@@ -2,8 +2,12 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 from typing import Any
+
+
+logger = logging.getLogger(__name__)
 
 
 _STDOUT_LIMIT = 4 * 1024 * 1024
@@ -218,12 +222,13 @@ class AgyRunner:
             elif avail_ids:
                 model_id = avail_ids[0]
 
+        logger.info("session %s models=%s", sid, models)
         await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
         if model_id is not None:
             try:
                 await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
-            except RuntimeError:
-                pass
+            except RuntimeError as exc:
+                logger.warning("session/set_model(%s) failed: %s", model_id, exc)
         self._loaded_sessions.add(sid)
         return sid
 

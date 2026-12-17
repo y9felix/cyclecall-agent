@@ -271,6 +271,10 @@ async def run_daemon(config: Config) -> None:
 
 
 def main() -> None:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     config = load_config()
     asyncio.run(run_daemon(config))
 
