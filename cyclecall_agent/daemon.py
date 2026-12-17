@@ -249,53 +249,22 @@ class CyclecallDaemon:
         if triggered.thread_id is not None:
             send_kwargs["message_thread_id"] = triggered.thread_id
 
-        placeholder = await _call_with_floodwait(
-            lambda: client.send_message(chat_id=triggered.chat_id, text="...", **send_kwargs)
-        )
+        try:
+            await _call_with_floodwait(
+                lambda: client.send_reaction(
+                    chat_id=triggered.chat_id,
+                    message_id=triggered.message_id,
+                    emoji="🐳",
+                )
+            )
+        except Exception as exc:
+            logger.warning("send_reaction failed: %s", exc)
 
-        loop = asyncio.get_running_loop()
-        edit_lock = asyncio.Lock()
-        last_edit_at = 0.0
-        flood_until = 0.0
-        last_sent_text = "..."
-
-        async def on_text(accumulated_text: str) -> None:
-            nonlocal last_edit_at, flood_until, last_sent_text
-            preview = accumulated_text[:4096]
-            if not preview or preview == last_sent_text:
-                return
-            now = loop.time()
-            if now < flood_until or (now - last_edit_at) < self._edit_interval:
-                return
-            async with edit_lock:
-                now = loop.time()
-                if now < flood_until or (now - last_edit_at) < self._edit_interval:
-                    return
-                if preview == last_sent_text:
-                    return
-                try:
-                    await client.edit_message_text(
-                        chat_id=triggered.chat_id,
-                        message_id=placeholder.id,
-                        text=preview,
-                    )
-                except FloodWait as exc:
-                    wait_seconds = float(getattr(exc, "value", 0) or 0)
-                    flood_until = loop.time() + wait_seconds
-                except MessageNotModified:
-                    return
-                except Exception:
-                    return
-                else:
-                    last_edit_at = loop.time()
-                    last_sent_text = preview
-
-        edit_kwargs: dict[str, Any] = {}
+        extra_kwargs: dict[str, Any] = {}
         try:
             result = await self.runner.run_turn(
                 prompt=full_prompt,
                 conversation_id=conversation_id,
-                on_text=on_text,
             )
         except Exception as exc:
             logger.exception("run_turn failed")
@@ -304,32 +273,20 @@ class CyclecallDaemon:
         else:
             raw_final = _format_final_text(result.status, result.text, result.error)
             if result.status == "SUCCESS":
-                final_text, edit_kwargs = await _prepare_final_message(client, raw_final)
+                final_text, extra_kwargs = await _prepare_final_message(client, raw_final)
             else:
                 final_text = raw_final
 
         chunks = split_telegram_text(final_text, limit=4096)
 
-        if chunks[0] != last_sent_text or edit_kwargs:
-            try:
-                await _call_with_floodwait(
-                    lambda: client.edit_message_text(
-                        chat_id=triggered.chat_id,
-                        message_id=placeholder.id,
-                        text=chunks[0],
-                        **edit_kwargs,
-                    )
-                )
-            except MessageNotModified:
-                pass
-
-        sent_message_ids = [placeholder.id]
-        for chunk in chunks[1:]:
+        sent_message_ids: list[int] = []
+        for idx, chunk in enumerate(chunks):
+            chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
             sent_msg = await _call_with_floodwait(
-                lambda text_chunk=chunk: client.send_message(
+                lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
                     chat_id=triggered.chat_id,
                     text=text_chunk,
-                    **send_kwargs,
+                    **kw,
                 )
             )
             if sent_msg is not None:

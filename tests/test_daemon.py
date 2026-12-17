@@ -60,14 +60,22 @@ def _make_message(
 
 
 class _FakeClient:
-    def __init__(self, edit_side_effects: list[Exception | None] | None = None) -> None:
+    def __init__(self, send_side_effects: list[Exception | None] | None = None) -> None:
         self.sent: list[dict] = []
         self.edited: list[dict] = []
+        self.reactions: list[dict] = []
         self.downloads: list[dict] = []
         self._next_id = 500
-        self._edit_side_effects = list(edit_side_effects or [])
+        self._send_side_effects = list(send_side_effects or [])
+
+    async def send_reaction(self, chat_id: int, message_id: int, emoji: str) -> None:
+        self.reactions.append({"chat_id": chat_id, "message_id": message_id, "emoji": emoji})
 
     async def send_message(self, chat_id: int, text: str, **kwargs) -> SimpleNamespace:
+        if self._send_side_effects:
+            effect = self._send_side_effects.pop(0)
+            if effect is not None:
+                raise effect
         self._next_id += 1
         msg = SimpleNamespace(
             id=self._next_id,
@@ -111,27 +119,23 @@ def test_splits_long_output_at_4096_chars():
     assert reconstructed == text
 
 
-async def test_handles_floodwait_during_streaming_edit(tmp_path: Path):
+async def test_reacts_with_whale_and_handles_floodwait_on_send(tmp_path: Path):
     config = _make_config(tmp_path)
     store = ConversationStore(config.db_path)
-    client = _FakeClient(edit_side_effects=[FloodWait(value=0.01), None])
+    client = _FakeClient(send_side_effects=[FloodWait(value=0.01), None])
 
-    class _StreamingRunner:
+    class _Runner:
         async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
-            if on_text is not None:
-                await on_text("partial-1")
-                await asyncio.sleep(0.02)
-                await on_text("partial-2")
             return AgyResult(conversation_id="conv-flood", text="final answer", status="SUCCESS")
 
-    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_StreamingRunner())
-    daemon._edit_interval = 0.0
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_Runner())
     msg = _make_message(message_id=10, text="раб stream this")
 
     await daemon.handle_message(client, msg)
 
-    assert client.sent[0]["text"] == "..."
-    assert client.edited[-1]["text"] == "final answer"
+    assert client.reactions == [{"chat_id": 1001, "message_id": 10, "emoji": "🐳"}]
+    assert client.edited == []
+    assert client.sent[0]["text"] == "final answer"
     assert store.get_conversation_id(1001, client.sent[0]["message_id"]) == "conv-flood"
 
 
@@ -271,27 +275,10 @@ async def test_handles_non_downloadable_reply_media_value_error(tmp_path: Path):
 
     assert len(captured_prompts) == 1
     assert "downloaded_path" not in captured_prompts[0]
-    assert client.edited[-1]["text"] == "ok"
+    assert client.sent[-1]["text"] == "ok"
 
 
-async def test_ignores_message_not_modified_on_final_edit(tmp_path: Path):
-    config = _make_config(tmp_path)
-    store = ConversationStore(config.db_path)
-    client = _FakeClient(edit_side_effects=[MessageNotModified()])
-
-    class _Runner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
-            return AgyResult(conversation_id="conv-nm", text="final", status="SUCCESS")
-
-    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_Runner())
-    msg = _make_message(message_id=92, text="раб test")
-
-    await daemon.handle_message(client, msg)
-
-    assert store.get_conversation_id(1001, client.sent[0]["message_id"]) == "conv-nm"
-
-
-async def test_updates_placeholder_when_run_turn_raises(tmp_path: Path):
+async def test_sends_error_when_run_turn_raises(tmp_path: Path):
     config = _make_config(tmp_path)
     store = ConversationStore(config.db_path)
     client = _FakeClient()
@@ -305,8 +292,8 @@ async def test_updates_placeholder_when_run_turn_raises(tmp_path: Path):
 
     await daemon.handle_message(client, msg)
 
-    assert client.sent[0]["text"] == "..."
-    assert client.edited[-1]["text"] == "Error: subprocess crashed"
+    assert client.reactions == [{"chat_id": 1001, "message_id": 93, "emoji": "🐳"}]
+    assert client.sent[-1]["text"] == "Error: subprocess crashed"
     assert store.get_conversation_id(1001, client.sent[0]["message_id"]) is None
 
 

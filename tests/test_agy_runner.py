@@ -299,28 +299,3 @@ async def test_handles_error_rpc_response(monkeypatch, tmp_path: Path):
 
     assert res.status == "ERROR"
     assert res.error == "boom"
-
-
-async def test_streams_thinking_and_tool_updates_without_polluting_final_text(
-    monkeypatch, tmp_path: Path
-):
-    proc = _FakeAcpProc(emit_tools=True)
-
-    async def fake_exec(*args, **kwargs):
-        return proc
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-
-    runner = AgyRunner(workspace_dir=tmp_path)
-    previews: list[str] = []
-
-    async def on_text(text: str) -> None:
-        previews.append(text)
-
-    res = await runner.run_turn("run echo", on_text=on_text)
-    await runner.stop()
-
-    assert previews[0] == "[thinking]"
-    assert "[run_command] echo hello (in_progress)" in previews[1]
-    assert "[run_command] echo hello (completed)" in previews[2]
-    assert res.text == "Hello world!"
