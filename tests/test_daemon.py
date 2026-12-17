@@ -479,3 +479,93 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     assert count_after >= 2
     assert len(client.actions) == count_after
     assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
+
+
+async def test_includes_recent_chat_history_in_prompt(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+
+    class _HistoryClient(_FakeClient):
+        async def get_chat_history(self, chat_id: int, limit: int = 15):
+            msgs = [
+                SimpleNamespace(
+                    id=80,
+                    from_user=SimpleNamespace(username="y9felix", first_name="felix", id=6323172),
+                    text="раб what happened?",
+                    caption=None,
+                    media=None,
+                ),
+                SimpleNamespace(
+                    id=79,
+                    from_user=SimpleNamespace(username="alice", first_name="Alice", id=111),
+                    text="x" * 250,
+                    caption=None,
+                    media=None,
+                ),
+                SimpleNamespace(
+                    id=78,
+                    from_user=SimpleNamespace(username=None, first_name="Bob", id=222),
+                    text=None,
+                    caption=None,
+                    media=None,
+                ),
+                SimpleNamespace(
+                    id=77,
+                    from_user=SimpleNamespace(username="bob", first_name="Bob", id=222),
+                    text=None,
+                    caption="look at this",
+                    media=object(),
+                ),
+            ]
+            for m in msgs[:limit]:
+                yield m
+
+    class _CaptureRunner:
+        def __init__(self):
+            self.calls = []
+
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            self.calls.append({"prompt": prompt, "conversation_id": conversation_id})
+            return AgyResult(conversation_id="conv-h", text="summary", status="SUCCESS")
+
+    client = _HistoryClient()
+    runner = _CaptureRunner()
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=runner)
+
+    await daemon.handle_message(client, _make_message(message_id=80, chat_id=1001, text="раб what happened?"))
+
+    prompt = runner.calls[0]["prompt"]
+    assert "recent_messages:" in prompt
+    idx_77 = prompt.index("[77] @bob: look at this [media]")
+    idx_79 = prompt.index("[79] @alice: ")
+    assert idx_77 < idx_79
+    assert "[78]" not in prompt
+    assert "[80]" not in prompt
+    assert "..." in prompt
+
+
+async def test_recent_chat_history_failure_degrades_gracefully(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+
+    class _BrokenHistoryClient(_FakeClient):
+        async def get_chat_history(self, chat_id: int, limit: int = 15):
+            raise RuntimeError("history unavailable")
+            yield
+
+    class _CaptureRunner:
+        def __init__(self):
+            self.calls = []
+
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            self.calls.append({"prompt": prompt})
+            return AgyResult(conversation_id="conv-err", text="ok", status="SUCCESS")
+
+    client = _BrokenHistoryClient()
+    runner = _CaptureRunner()
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=runner)
+
+    await daemon.handle_message(client, _make_message(message_id=81, chat_id=1001, text="раб hi"))
+
+    assert len(runner.calls) == 1
+    assert "recent_messages:" not in runner.calls[0]["prompt"]

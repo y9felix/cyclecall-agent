@@ -48,7 +48,75 @@ def split_telegram_text(text: str, limit: int = 4096) -> list[str]:
     return chunks
 
 
-def _build_prompt(triggered: TriggeredMessage, downloaded_path: str | None) -> str:
+def _format_history_sender(msg: Any) -> str:
+    user = getattr(msg, "from_user", None)
+    if user is not None:
+        username = getattr(user, "username", None)
+        if username:
+            return f"@{username}"
+        first = getattr(user, "first_name", None)
+        if first:
+            return str(first)
+        uid = getattr(user, "id", None)
+        if uid is not None:
+            return str(uid)
+    sender_chat = getattr(msg, "sender_chat", None)
+    if sender_chat is not None:
+        title = getattr(sender_chat, "title", None) or getattr(sender_chat, "username", None)
+        if title:
+            return str(title)
+    return "unknown"
+
+
+def _format_history_entry(msg: Any, max_chars: int = 200) -> str | None:
+    msg_id = getattr(msg, "id", None)
+    raw_text = getattr(msg, "text", None) or getattr(msg, "caption", None) or ""
+    body = " ".join(str(raw_text).split())
+    if len(body) > max_chars:
+        body = f"{body[:max_chars]}..."
+    has_media = getattr(msg, "media", None) is not None
+    if not body and not has_media:
+        return None
+    if body and has_media:
+        content = f"{body} [media]"
+    elif has_media:
+        content = "[media]"
+    else:
+        content = body
+    return f"[{msg_id}] {_format_history_sender(msg)}: {content}"
+
+
+async def _fetch_recent_messages(
+    client: Any,
+    chat_id: int,
+    exclude_message_id: int,
+    limit: int = 15,
+) -> list[str]:
+    get_history = getattr(client, "get_chat_history", None)
+    if not callable(get_history):
+        return []
+    entries: list[str] = []
+    try:
+        async for msg in get_history(chat_id, limit=limit + 1):
+            if getattr(msg, "id", None) == exclude_message_id:
+                continue
+            formatted = _format_history_entry(msg)
+            if formatted is not None:
+                entries.append(formatted)
+                if len(entries) >= limit:
+                    break
+    except Exception as exc:
+        logger.warning("get_chat_history failed: %s", exc)
+        return []
+    entries.reverse()
+    return entries
+
+
+def _build_prompt(
+    triggered: TriggeredMessage,
+    downloaded_path: str | None,
+    recent_messages: list[str] | None = None,
+) -> str:
     lines = [
         triggered.prompt,
         "",
@@ -75,6 +143,11 @@ def _build_prompt(triggered: TriggeredMessage, downloaded_path: str | None) -> s
         )
         if downloaded_path is not None:
             lines.append(f"  - downloaded_path: {downloaded_path}")
+
+    if recent_messages:
+        lines.append("- recent_messages:")
+        for entry in recent_messages:
+            lines.append(f"  - {entry}")
 
     return "\n".join(lines).strip()
 
@@ -261,7 +334,8 @@ class CyclecallDaemon:
         conversation_id = self.store.get_chat_conversation_id(triggered.chat_id)
 
         downloaded_path = await self._download_reply_media(client, message, triggered)
-        full_prompt = _build_prompt(triggered, downloaded_path)
+        recent_messages = await _fetch_recent_messages(client, triggered.chat_id, triggered.message_id)
+        full_prompt = _build_prompt(triggered, downloaded_path, recent_messages)
 
         try:
             await _call_with_floodwait(
