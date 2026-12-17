@@ -1,0 +1,210 @@
+from types import SimpleNamespace
+
+from cyclecall_agent.triggers import ReplyContext, TriggeredMessage, parse_trigger
+
+
+def _msg(
+    *,
+    message_id: int = 10,
+    chat_id: int = -100123,
+    from_user=None,
+    text: str | None = None,
+    caption: str | None = None,
+    message_thread_id: int | None = None,
+    reply_to_message=None,
+    reply_to_message_id: int | None = None,
+):
+    return SimpleNamespace(
+        id=message_id,
+        chat=SimpleNamespace(id=chat_id),
+        from_user=from_user,
+        text=text,
+        caption=caption,
+        message_thread_id=message_thread_id,
+        reply_to_message=reply_to_message,
+        reply_to_message_id=reply_to_message_id,
+    )
+
+
+def test_ignores_anonymous_and_other_users():
+    self_reply = SimpleNamespace(
+        id=5,
+        chat=SimpleNamespace(id=-100123),
+        from_user=SimpleNamespace(id=67840493, username="cyclecall"),
+        text="previous answer",
+        caption=None,
+        media=None,
+    )
+
+    anon_prefix = _msg(from_user=None, text="раб привет")
+    anon_reply = _msg(from_user=None, text="продолжай", reply_to_message=self_reply, reply_to_message_id=5)
+    other_prefix = _msg(from_user=SimpleNamespace(id=999, username="stranger"), text="slave, hi")
+    other_reply = _msg(
+        from_user=SimpleNamespace(id=999, username="stranger"),
+        text="continue",
+        reply_to_message=self_reply,
+        reply_to_message_id=5,
+    )
+    allowed_no_trigger = _msg(
+        from_user=SimpleNamespace(id=6323172, username="felix"),
+        text="just chatting",
+    )
+
+    assert parse_trigger(anon_prefix) is None
+    assert parse_trigger(anon_reply) is None
+    assert parse_trigger(other_prefix) is None
+    assert parse_trigger(other_reply) is None
+    assert parse_trigger(allowed_no_trigger) is None
+
+
+def test_matches_russian_and_english_prefixes():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+
+    ru = parse_trigger(_msg(message_id=1, from_user=allowed, text="раб привет"))
+    en = parse_trigger(_msg(message_id=2, from_user=allowed, text="Slave, hi"))
+    topic = parse_trigger(
+        _msg(
+            message_id=3,
+            from_user=allowed,
+            text="plugins slave, analyze",
+            message_thread_id=77,
+        )
+    )
+    multiline_caption = parse_trigger(
+        _msg(
+            message_id=4,
+            from_user=allowed,
+            caption="РАБ: line1\nline2",
+        )
+    )
+
+    assert ru == TriggeredMessage(
+        chat_id=-100123,
+        message_id=1,
+        thread_id=None,
+        prompt="привет",
+        is_reply_to_self=False,
+        reply_to_message_id=None,
+        reply_context=None,
+    )
+    assert en == TriggeredMessage(
+        chat_id=-100123,
+        message_id=2,
+        thread_id=None,
+        prompt="hi",
+        is_reply_to_self=False,
+        reply_to_message_id=None,
+        reply_context=None,
+    )
+    assert topic == TriggeredMessage(
+        chat_id=-100123,
+        message_id=3,
+        thread_id=77,
+        prompt="Use skill/topic 'plugins': analyze",
+        is_reply_to_self=False,
+        reply_to_message_id=None,
+        reply_context=None,
+    )
+    assert multiline_caption == TriggeredMessage(
+        chat_id=-100123,
+        message_id=4,
+        thread_id=None,
+        prompt="line1\nline2",
+        is_reply_to_self=False,
+        reply_to_message_id=None,
+        reply_context=None,
+    )
+
+
+def test_matches_reply_to_self():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+    self_msg = SimpleNamespace(
+        id=42,
+        chat=SimpleNamespace(id=-100123),
+        from_user=SimpleNamespace(id=67840493, username="cyclecall"),
+        text="Done.",
+        caption=None,
+        media=None,
+    )
+
+    result = parse_trigger(
+        _msg(
+            message_id=43,
+            from_user=allowed,
+            text="now check logs",
+            reply_to_message=self_msg,
+            reply_to_message_id=42,
+        )
+    )
+
+    assert result == TriggeredMessage(
+        chat_id=-100123,
+        message_id=43,
+        thread_id=None,
+        prompt="now check logs",
+        is_reply_to_self=True,
+        reply_to_message_id=42,
+        reply_context=ReplyContext(
+            chat_id=-100123,
+            message_id=42,
+            sender_id=67840493,
+            sender_username="cyclecall",
+            text="Done.",
+            has_media=False,
+            file_name=None,
+        ),
+    )
+
+    prefixed_self_reply = parse_trigger(
+        _msg(
+            message_id=44,
+            from_user=allowed,
+            text="slave, retry",
+            reply_to_message=self_msg,
+        )
+    )
+    assert prefixed_self_reply is not None
+    assert prefixed_self_reply.is_reply_to_self is True
+    assert prefixed_self_reply.prompt == "retry"
+    assert prefixed_self_reply.reply_to_message_id == 42
+
+
+def test_extracts_replied_to_other_user_and_media():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+    other_msg = SimpleNamespace(
+        id=88,
+        chat=SimpleNamespace(id=-100123),
+        from_user=SimpleNamespace(id=55555, username="alice"),
+        text=None,
+        caption="see attached report",
+        media="document",
+        document=SimpleNamespace(file_name="report.pdf"),
+    )
+
+    result = parse_trigger(
+        _msg(
+            message_id=89,
+            from_user=allowed,
+            text="slave, check",
+            reply_to_message=other_msg,
+            reply_to_message_id=88,
+        )
+    )
+
+    assert result == TriggeredMessage(
+        chat_id=-100123,
+        message_id=89,
+        thread_id=None,
+        prompt="check",
+        is_reply_to_self=False,
+        reply_to_message_id=88,
+        reply_context=ReplyContext(
+            chat_id=-100123,
+            message_id=88,
+            sender_id=55555,
+            sender_username="alice",
+            text="see attached report",
+            has_media=True,
+            file_name="report.pdf",
+        ),
+    )
