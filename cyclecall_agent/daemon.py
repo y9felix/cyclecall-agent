@@ -4,10 +4,10 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from pyrogram import Client, idle
+from pyrogram import Client, idle, raw, utils
 from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
 from pyrogram.errors import FloodWait, MessageNotModified
-from pyrogram.handlers import MessageHandler
+from pyrogram.handlers import MessageHandler, RawUpdateHandler
 from pyrogram.parser import Parser
 from pyrogram.types import MessageEntity
 
@@ -15,7 +15,13 @@ from cyclecall_agent.agy_runner import AgyRunner
 from cyclecall_agent.config import Config, load_config
 from cyclecall_agent.mtproto_bridge import MtprotoBridge
 from cyclecall_agent.store import ConversationStore
-from cyclecall_agent.triggers import TriggeredMessage, parse_trigger
+from cyclecall_agent.triggers import (
+    TriggeredMessage,
+    _extract_file_name,
+    _extract_reply_context,
+    _has_media,
+    parse_trigger,
+)
 
 
 _MAX_FLOOD_RETRIES = 5
@@ -75,8 +81,39 @@ def _build_prompt(triggered: TriggeredMessage, downloaded_path: str | None) -> s
         )
         if downloaded_path is not None:
             lines.append(f"  - downloaded_path: {downloaded_path}")
+    elif downloaded_path is not None:
+        lines.append(f"- downloaded_path: {downloaded_path}")
 
     return "\n".join(lines).strip()
+
+
+def _is_zap_emoji(reaction: Any) -> bool:
+    return (
+        isinstance(reaction, raw.types.ReactionEmoji)
+        and reaction.emoticon.rstrip("\ufe0f") == "⚡"
+    )
+
+
+def _has_allowed_zap_reaction(
+    update: raw.types.UpdateMessageReactions,
+    chat_id: int,
+    allowed_user_id: int,
+) -> bool:
+    recent = getattr(update.reactions, "recent_reactions", None)
+    if recent is not None:
+        return any(
+            not getattr(rxn, "my", False)
+            and utils.get_peer_id(rxn.peer_id) == allowed_user_id
+            and _is_zap_emoji(rxn.reaction)
+            for rxn in recent
+        )
+    if chat_id == allowed_user_id:
+        results = getattr(update.reactions, "results", None) or []
+        return any(
+            getattr(cnt, "chosen_order", None) is None and _is_zap_emoji(cnt.reaction)
+            for cnt in results
+        )
+    return False
 
 
 def _format_final_text(status: str, text: str, error: str | None) -> str:
@@ -205,28 +242,79 @@ class CyclecallDaemon:
         self._edit_interval = 1.5
         self._action_interval = 4.0
         self._chat_locks: dict[int, asyncio.Lock] = {}
+        self._handled_zap_reactions: set[tuple[int, int]] = set()
 
-    async def _download_reply_media(self, client: Any, message: Any, triggered: TriggeredMessage) -> str | None:
-        reply_ctx = triggered.reply_context
-        if reply_ctx is None or not reply_ctx.has_media:
-            return None
-        reply_msg = getattr(message, "reply_to_message", None)
-        if reply_msg is None:
-            return None
-
+    async def _download_media_from_message(
+        self,
+        client: Any,
+        media_msg: Any,
+        file_name: str | None,
+    ) -> str | None:
         turn_dir = self.config.scratch_dir / uuid4().hex
         turn_dir.mkdir(parents=True, exist_ok=True)
-        if reply_ctx.file_name:
-            target = str(turn_dir / Path(reply_ctx.file_name).name)
+        if file_name:
+            target = str(turn_dir / Path(file_name).name)
         else:
             target = f"{turn_dir}/"
 
         try:
-            downloaded = await client.download_media(reply_msg, file_name=target)
+            downloaded = await client.download_media(media_msg, file_name=target)
         except ValueError as exc:
-            logger.warning("Skipping non-downloadable reply media: %s", exc)
+            logger.warning("Skipping non-downloadable media: %s", exc)
             return None
         return str(downloaded) if downloaded else None
+
+    async def _download_reply_media(self, client: Any, message: Any, triggered: TriggeredMessage) -> str | None:
+        reply_ctx = triggered.reply_context
+        if reply_ctx is not None and reply_ctx.has_media:
+            reply_msg = getattr(message, "reply_to_message", None)
+            if reply_msg is None:
+                return None
+            return await self._download_media_from_message(client, reply_msg, reply_ctx.file_name)
+        if reply_ctx is None and _has_media(message):
+            return await self._download_media_from_message(client, message, _extract_file_name(message))
+        return None
+
+    async def handle_raw_update(self, client: Any, update: Any, users: dict, chats: dict) -> None:
+        if not isinstance(update, raw.types.UpdateMessageReactions):
+            return
+        chat_id = utils.get_peer_id(update.peer)
+        msg_id = update.msg_id
+        key = (chat_id, msg_id)
+        if not _has_allowed_zap_reaction(update, chat_id, self.config.allowed_user_id):
+            self._handled_zap_reactions.discard(key)
+            return
+        if key in self._handled_zap_reactions:
+            return
+        self._handled_zap_reactions.add(key)
+
+        target_msg = await client.get_messages(chat_id, msg_id)
+        if target_msg is None or getattr(target_msg, "empty", False) or getattr(target_msg, "service", False):
+            return
+
+        thread_id = getattr(target_msg, "message_thread_id", None)
+        reply_to_message_id = getattr(target_msg, "reply_to_message_id", None)
+        reply_msg = getattr(target_msg, "reply_to_message", None)
+        if reply_msg is not None and (
+            getattr(reply_msg, "service", False)
+            or (getattr(target_msg, "topic_message", False) and thread_id is not None and reply_to_message_id == thread_id)
+        ):
+            reply_msg = None
+            reply_to_message_id = None
+
+        text = (getattr(target_msg, "text", None) or getattr(target_msg, "caption", None) or "").strip()
+        triggered = TriggeredMessage(
+            chat_id=chat_id,
+            message_id=target_msg.id,
+            thread_id=thread_id,
+            prompt=text,
+            is_reply_to_self=False,
+            reply_to_message_id=reply_to_message_id,
+            reply_context=_extract_reply_context(reply_msg, chat_id) if reply_msg is not None else None,
+        )
+        lock = self._chat_locks.setdefault(chat_id, asyncio.Lock())
+        async with lock:
+            await self._handle_triggered(client, target_msg, triggered)
 
     async def handle_message(self, client: Any, message: Any) -> None:
         triggered = parse_trigger(
@@ -338,6 +426,7 @@ async def run_daemon(config: Config) -> None:
     runner = AgyRunner(config.workspace_dir)
     daemon = CyclecallDaemon(config=config, client=client, store=store, runner=runner)
     client.add_handler(MessageHandler(daemon.handle_message))
+    client.add_handler(RawUpdateHandler(daemon.handle_raw_update))
     bridge = MtprotoBridge(client=client, socket_path=config.socket_path)
 
     await runner.start()

@@ -2,6 +2,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
+from pyrogram import raw
 from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
 from pyrogram.errors import FloodWait, MessageNotModified
 
@@ -66,8 +67,12 @@ class _FakeClient:
         self.reactions: list[dict] = []
         self.actions: list[dict] = []
         self.downloads: list[dict] = []
+        self.messages_by_key: dict[tuple[int, int], SimpleNamespace] = {}
         self._next_id = 500
         self._send_side_effects = list(send_side_effects or [])
+
+    async def get_messages(self, chat_id: int, message_ids: int) -> SimpleNamespace | None:
+        return self.messages_by_key.get((chat_id, message_ids))
 
     async def send_chat_action(self, chat_id: int, action: ChatAction) -> bool:
         self.actions.append({"chat_id": chat_id, "action": action})
@@ -324,6 +329,133 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
 
 
+async def test_zap_reaction_from_allowed_user_triggers_reply_and_deduplicates(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1001, 88)] = _make_message(
+        message_id=88,
+        chat_id=-1001,
+        user_id=99999,
+        username="someone",
+        text="what is 2+2?",
+        thread_id=7,
+    )
+    runner_calls: list[tuple[str, str | None]] = []
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            runner_calls.append((prompt, conversation_id))
+            return AgyResult(conversation_id="conv-zap", text="4", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+
+    zap_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ],
+        ),
+    )
+    await daemon.handle_raw_update(client, zap_update, {}, {})
+
+    assert len(runner_calls) == 1
+    assert "what is 2+2?" in runner_calls[0][0]
+    assert client.reactions == [{"chat_id": -1001, "message_id": 88, "emoji": "🐳"}]
+    assert client.sent[-1]["text"] == "4"
+    assert client.sent[-1]["reply_to_message_id"] == 88
+    assert client.sent[-1]["message_thread_id"] == 7
+    assert store.get_chat_conversation_id(-1001) == "conv-zap"
+
+    another_reaction_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(
+            results=[
+                raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1),
+                raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="👍"), count=1),
+            ],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                ),
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=99999),
+                    date=2,
+                    reaction=raw.types.ReactionEmoji(emoticon="👍"),
+                ),
+            ],
+        ),
+    )
+    await daemon.handle_raw_update(client, another_reaction_update, {}, {})
+    assert len(runner_calls) == 1
+
+    removed_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(results=[], recent_reactions=[]),
+    )
+    await daemon.handle_raw_update(client, removed_update, {}, {})
+    await daemon.handle_raw_update(client, zap_update, {}, {})
+    assert len(runner_calls) == 2
+    assert runner_calls[1][1] == "conv-zap"
+
+
+async def test_zap_reaction_from_other_user_or_other_emoji_is_ignored(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1001, 89)] = _make_message(message_id=89, chat_id=-1001, text="hello")
+
+    class _NoopRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("run_turn must not be called")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner())
+
+    other_user_zap = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=89,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=99999),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ],
+        ),
+    )
+    allowed_thumbs_up = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=89,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="👍"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="👍"),
+                )
+            ],
+        ),
+    )
+
+    await daemon.handle_raw_update(client, other_user_zap, {}, {})
+    await daemon.handle_raw_update(client, allowed_thumbs_up, {}, {})
+    assert client.sent == []
+
+
 async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
     short = "\n".join(f"line {i}" for i in range(10))
     text_short, kwargs_short = await _prepare_final_message(None, short)
@@ -398,6 +530,133 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     assert count_after >= 2
     assert len(client.actions) == count_after
     assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
+
+
+async def test_zap_reaction_from_allowed_user_triggers_reply_and_deduplicates(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1001, 88)] = _make_message(
+        message_id=88,
+        chat_id=-1001,
+        user_id=99999,
+        username="someone",
+        text="what is 2+2?",
+        thread_id=7,
+    )
+    runner_calls: list[tuple[str, str | None]] = []
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            runner_calls.append((prompt, conversation_id))
+            return AgyResult(conversation_id="conv-zap", text="4", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+
+    zap_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ],
+        ),
+    )
+    await daemon.handle_raw_update(client, zap_update, {}, {})
+
+    assert len(runner_calls) == 1
+    assert "what is 2+2?" in runner_calls[0][0]
+    assert client.reactions == [{"chat_id": -1001, "message_id": 88, "emoji": "🐳"}]
+    assert client.sent[-1]["text"] == "4"
+    assert client.sent[-1]["reply_to_message_id"] == 88
+    assert client.sent[-1]["message_thread_id"] == 7
+    assert store.get_chat_conversation_id(-1001) == "conv-zap"
+
+    another_reaction_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(
+            results=[
+                raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1),
+                raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="👍"), count=1),
+            ],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                ),
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=99999),
+                    date=2,
+                    reaction=raw.types.ReactionEmoji(emoticon="👍"),
+                ),
+            ],
+        ),
+    )
+    await daemon.handle_raw_update(client, another_reaction_update, {}, {})
+    assert len(runner_calls) == 1
+
+    removed_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(results=[], recent_reactions=[]),
+    )
+    await daemon.handle_raw_update(client, removed_update, {}, {})
+    await daemon.handle_raw_update(client, zap_update, {}, {})
+    assert len(runner_calls) == 2
+    assert runner_calls[1][1] == "conv-zap"
+
+
+async def test_zap_reaction_from_other_user_or_other_emoji_is_ignored(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1001, 89)] = _make_message(message_id=89, chat_id=-1001, text="hello")
+
+    class _NoopRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("run_turn must not be called")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner())
+
+    other_user_zap = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=89,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=99999),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ],
+        ),
+    )
+    allowed_thumbs_up = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=89,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="👍"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="👍"),
+                )
+            ],
+        ),
+    )
+
+    await daemon.handle_raw_update(client, other_user_zap, {}, {})
+    await daemon.handle_raw_update(client, allowed_thumbs_up, {}, {})
+    assert client.sent == []
     assert len(client.reactions) == 2
 
     replied_old = SimpleNamespace(
@@ -479,3 +738,130 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     assert count_after >= 2
     assert len(client.actions) == count_after
     assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
+
+
+async def test_zap_reaction_from_allowed_user_triggers_reply_and_deduplicates(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1001, 88)] = _make_message(
+        message_id=88,
+        chat_id=-1001,
+        user_id=99999,
+        username="someone",
+        text="what is 2+2?",
+        thread_id=7,
+    )
+    runner_calls: list[tuple[str, str | None]] = []
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            runner_calls.append((prompt, conversation_id))
+            return AgyResult(conversation_id="conv-zap", text="4", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+
+    zap_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ],
+        ),
+    )
+    await daemon.handle_raw_update(client, zap_update, {}, {})
+
+    assert len(runner_calls) == 1
+    assert "what is 2+2?" in runner_calls[0][0]
+    assert client.reactions == [{"chat_id": -1001, "message_id": 88, "emoji": "🐳"}]
+    assert client.sent[-1]["text"] == "4"
+    assert client.sent[-1]["reply_to_message_id"] == 88
+    assert client.sent[-1]["message_thread_id"] == 7
+    assert store.get_chat_conversation_id(-1001) == "conv-zap"
+
+    another_reaction_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(
+            results=[
+                raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1),
+                raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="👍"), count=1),
+            ],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                ),
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=99999),
+                    date=2,
+                    reaction=raw.types.ReactionEmoji(emoticon="👍"),
+                ),
+            ],
+        ),
+    )
+    await daemon.handle_raw_update(client, another_reaction_update, {}, {})
+    assert len(runner_calls) == 1
+
+    removed_update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=88,
+        reactions=raw.types.MessageReactions(results=[], recent_reactions=[]),
+    )
+    await daemon.handle_raw_update(client, removed_update, {}, {})
+    await daemon.handle_raw_update(client, zap_update, {}, {})
+    assert len(runner_calls) == 2
+    assert runner_calls[1][1] == "conv-zap"
+
+
+async def test_zap_reaction_from_other_user_or_other_emoji_is_ignored(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1001, 89)] = _make_message(message_id=89, chat_id=-1001, text="hello")
+
+    class _NoopRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("run_turn must not be called")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner())
+
+    other_user_zap = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=89,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=99999),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ],
+        ),
+    )
+    allowed_thumbs_up = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChat(chat_id=1001),
+        msg_id=89,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="👍"), count=1)],
+            recent_reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="👍"),
+                )
+            ],
+        ),
+    )
+
+    await daemon.handle_raw_update(client, other_user_zap, {}, {})
+    await daemon.handle_raw_update(client, allowed_thumbs_up, {}, {})
+    assert client.sent == []
