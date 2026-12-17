@@ -1,0 +1,281 @@
+import asyncio
+import base64
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from enum import Enum
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import stat
+
+import aiohttp
+from pyrogram import types
+
+from cyclecall_agent.mtproto_bridge import ALLOWED_METHODS, MtprotoBridge
+
+
+class _FakeChatType(Enum):
+    PRIVATE = "private"
+    SUPERGROUP = "supergroup"
+
+
+@dataclass
+class _FakeChat:
+    id: int
+    title: str
+    type: _FakeChatType
+    updated_at: datetime
+    avatar_bytes: bytes
+    cache_path: Path
+    _client: object | None = None
+
+
+class _FakeMessage:
+    def __init__(self, id: int, text: str, date: datetime) -> None:
+        self.id = id
+        self.text = text
+        self.date = date
+        self._raw_state = "secret"
+
+
+class _FakeClient:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    async def get_chat(self, chat_id: int | str, force_full: bool = True):
+        self.calls.append(("get_chat", {"chat_id": chat_id, "force_full": force_full}))
+        return _FakeChat(
+            id=int(chat_id),
+            title="Test Chat",
+            type=_FakeChatType.PRIVATE,
+            updated_at=datetime(2026, 12, 17, 1, 2, 3, tzinfo=timezone.utc),
+            avatar_bytes=b"hello",
+            cache_path=Path("/tmp/avatar.png"),
+            _client=self,
+        )
+
+    async def get_chat_history(self, chat_id: int | str, limit: int = 0):
+        self.calls.append(("get_chat_history", {"chat_id": chat_id, "limit": limit}))
+        for idx in range(1, 10):
+            yield _FakeMessage(
+                id=idx,
+                text=f"msg-{idx}",
+                date=datetime(2026, 12, 17, 0, 0, idx, tzinfo=timezone.utc),
+            )
+
+    async def get_me(self):
+        self.calls.append(("get_me", {}))
+        return types.User(id=67840493, is_self=True, first_name="Cycle", username="cyclebot")
+
+    async def download_media(self, message, in_memory: bool = False):
+        self.calls.append(("download_media", {"message": message, "in_memory": in_memory}))
+        if in_memory:
+            return BytesIO(b"media-bytes")
+        return "/tmp/downloaded.bin"
+
+    def log_out(self):
+        self.calls.append(("log_out", {}))
+        return True
+
+    def delete_account(self):
+        self.calls.append(("delete_account", {}))
+        return True
+
+
+def _unix_session(socket_path: Path) -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket_path)))
+
+
+async def test_lists_curated_methods(tmp_path: Path):
+    socket_path = tmp_path / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        async with _unix_session(socket_path) as session:
+            async with session.get("http://localhost/methods") as resp:
+                assert resp.status == 200
+                data = await resp.json()
+
+        methods = data["methods"]
+        expected = {
+            "get_me",
+            "get_dialogs",
+            "get_chat",
+            "get_chat_history",
+            "search_messages",
+            "get_messages",
+            "send_message",
+            "send_document",
+            "send_photo",
+            "edit_message_text",
+            "delete_messages",
+            "forward_messages",
+            "send_reaction",
+            "get_chat_members",
+            "get_chat_member",
+            "join_chat",
+            "leave_chat",
+            "download_media",
+        }
+        assert set(ALLOWED_METHODS) == expected
+        assert set(methods.keys()) == expected
+        assert "chat_id" in methods["get_chat"]["signature"]
+        assert methods["get_chat"]["doc"]
+    finally:
+        await bridge.stop()
+
+
+async def test_executes_allowed_method_and_serializes_result(tmp_path: Path):
+    socket_path = tmp_path / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        async with _unix_session(socket_path) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "get_chat", "kwargs": {"chat_id": 6323172}},
+            ) as resp:
+                assert resp.status == 200
+                payload = await resp.json()
+
+            assert payload["ok"] is True
+            result = payload["result"]
+            assert result == {
+                "id": 6323172,
+                "title": "Test Chat",
+                "type": "private",
+                "updated_at": "2026-12-17T01:02:03+00:00",
+                "avatar_bytes": base64.b64encode(b"hello").decode("ascii"),
+                "cache_path": "/tmp/avatar.png",
+            }
+            assert "_client" not in result
+
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "get_chat_history", "kwargs": {"chat_id": 6323172, "limit": 3}},
+            ) as resp:
+                assert resp.status == 200
+                history_payload = await resp.json()
+
+            assert history_payload["ok"] is True
+            items = history_payload["result"]
+            assert len(items) == 3
+            assert [item["id"] for item in items] == [1, 2, 3]
+            assert [item["text"] for item in items] == ["msg-1", "msg-2", "msg-3"]
+            assert items[0]["date"] == "2026-12-17T00:00:01+00:00"
+            assert "_raw_state" not in items[0]
+
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "get_me", "kwargs": {}},
+            ) as resp:
+                assert resp.status == 200
+                me_payload = await resp.json()
+            assert me_payload["result"]["id"] == 67840493
+            assert me_payload["result"]["username"] == "cyclebot"
+            assert "_client" not in me_payload["result"]
+
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "download_media", "kwargs": {"message": "file_id", "in_memory": True}},
+            ) as resp:
+                assert resp.status == 200
+                media_payload = await resp.json()
+            assert media_payload["result"] == base64.b64encode(b"media-bytes").decode("ascii")
+
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "get_chat", "kwargs": ["bad"]},
+            ) as resp:
+                assert resp.status == 400
+    finally:
+        await bridge.stop()
+
+
+async def test_rejects_unlisted_method_with_403(tmp_path: Path):
+    socket_path = tmp_path / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        async with _unix_session(socket_path) as session:
+            for forbidden in ("log_out", "delete_account", "__class__"):
+                async with session.post(
+                    "http://localhost/call",
+                    json={"method": forbidden, "kwargs": {}},
+                ) as resp:
+                    assert resp.status == 403
+                    body = await resp.json()
+                    assert "error" in body
+        assert client.calls == []
+    finally:
+        await bridge.stop()
+
+
+async def test_socket_permissions_are_0600(tmp_path: Path):
+    socket_path = tmp_path / "nested" / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        mode = stat.S_IMODE(os.stat(socket_path).st_mode)
+        assert mode == 0o600
+    finally:
+        await bridge.stop()
+    assert not socket_path.exists()
+
+
+async def _run_cli(*args: str, env: dict[str, str]) -> tuple[int, str, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "/home/felix/.local/bin/cyclecall-tg",
+        *args,
+        env=env,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    stdout, stderr = await proc.communicate()
+    return proc.returncode or 0, stdout.decode("utf-8"), stderr.decode("utf-8")
+
+
+async def test_cli_methods_and_call(tmp_path: Path):
+    socket_path = tmp_path / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        env = {**os.environ, "CYCLECALL_SOCKET_PATH": str(socket_path)}
+
+        rc_methods, out_methods, err_methods = await _run_cli("methods", env=env)
+        assert rc_methods == 0, err_methods
+        methods_json = json.loads(out_methods)
+        assert "get_chat" in methods_json["methods"]
+
+        rc_call, out_call, err_call = await _run_cli(
+            "call", "get_chat", '{"chat_id": 6323172}', env=env
+        )
+        assert rc_call == 0, err_call
+        call_json = json.loads(out_call)
+        assert call_json["result"]["id"] == 6323172
+
+        rc_forbidden, _, _ = await _run_cli("call", "log_out", env=env)
+        assert rc_forbidden != 0
+    finally:
+        await bridge.stop()
+
+
+async def test_cli_uses_xdg_runtime_dir_default(tmp_path: Path):
+    socket_path = tmp_path / "cyclecall" / "mtproto.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        env = {k: v for k, v in os.environ.items() if k != "CYCLECALL_SOCKET_PATH"}
+        env["XDG_RUNTIME_DIR"] = str(tmp_path)
+        rc, out, err = await _run_cli("call", "get_me", env=env)
+        assert rc == 0, err
+        assert json.loads(out)["result"]["id"] == 67840493
+    finally:
+        await bridge.stop()
