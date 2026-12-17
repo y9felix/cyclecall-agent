@@ -7,7 +7,6 @@ from typing import Any
 
 
 _STDOUT_LIMIT = 4 * 1024 * 1024
-_DEFAULT_MODEL_ID = "gemini-4-hydrogen-medium"
 _DEFAULT_MODE_ID = "auto"
 
 _NON_SYSADMIN_GUARDRAIL = (
@@ -46,7 +45,6 @@ class AgyRunner:
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._session_queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
         self._loaded_sessions: set[str] = set()
-        self._default_model_id = _DEFAULT_MODEL_ID
 
     async def start(self) -> None:
         async with self._start_lock:
@@ -204,12 +202,24 @@ class AgyRunner:
             sid = str(new_res["sessionId"])
             models = new_res.get("models")
 
-        model_id = self._default_model_id
-        if isinstance(models, dict) and isinstance(models.get("currentModelId"), str):
-            model_id = models["currentModelId"]
+        model_id: str | None = None
+        if isinstance(models, dict):
+            current = models.get("currentModelId")
+            if isinstance(current, str) and current:
+                model_id = current
+            else:
+                avail = models.get("availableModels")
+                if isinstance(avail, list) and avail and isinstance(avail[0], dict):
+                    first_id = avail[0].get("modelId")
+                    if isinstance(first_id, str) and first_id:
+                        model_id = first_id
 
         await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
-        await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
+        if model_id is not None:
+            try:
+                await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
+            except RuntimeError:
+                pass
         self._loaded_sessions.add(sid)
         return sid
 
