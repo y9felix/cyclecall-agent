@@ -235,19 +235,25 @@ class CyclecallDaemon:
         if triggered is None:
             return
 
-        conversation_id: str | None = None
-        if triggered.is_reply_to_self and triggered.reply_to_message_id is not None:
-            conversation_id = self.store.get_conversation_id(
-                triggered.chat_id,
-                triggered.reply_to_message_id,
-            )
-
-        downloaded_path = await self._download_reply_media(client, message, triggered)
-        full_prompt = _build_prompt(triggered, downloaded_path)
-
         send_kwargs: dict[str, Any] = {"reply_to_message_id": triggered.message_id}
         if triggered.thread_id is not None:
             send_kwargs["message_thread_id"] = triggered.thread_id
+
+        if triggered.is_clear:
+            self.store.clear_chat_conversation(triggered.chat_id)
+            await _call_with_floodwait(
+                lambda: client.send_message(
+                    chat_id=triggered.chat_id,
+                    text="Cleared",
+                    **send_kwargs,
+                )
+            )
+            return
+
+        conversation_id = self.store.get_chat_conversation_id(triggered.chat_id)
+
+        downloaded_path = await self._download_reply_media(client, message, triggered)
+        full_prompt = _build_prompt(triggered, downloaded_path)
 
         try:
             await _call_with_floodwait(
@@ -293,8 +299,7 @@ class CyclecallDaemon:
                 sent_message_ids.append(sent_msg.id)
 
         if result is not None and result.conversation_id:
-            for msg_id in sent_message_ids:
-                self.store.save_mapping(triggered.chat_id, msg_id, result.conversation_id)
+            self.store.save_chat_conversation_id(triggered.chat_id, result.conversation_id)
 
 
 async def run_daemon(config: Config) -> None:

@@ -136,7 +136,7 @@ async def test_reacts_with_whale_and_handles_floodwait_on_send(tmp_path: Path):
     assert client.reactions == [{"chat_id": 1001, "message_id": 10, "emoji": "🐳"}]
     assert client.edited == []
     assert client.sent[0]["text"] == "final answer"
-    assert store.get_conversation_id(1001, client.sent[0]["message_id"]) == "conv-flood"
+    assert store.get_chat_conversation_id(1001) == "conv-flood"
 
 
 async def test_saves_new_and_resumed_conversation_mappings(tmp_path: Path):
@@ -161,7 +161,7 @@ async def test_saves_new_and_resumed_conversation_mappings(tmp_path: Path):
 
     assert runner_calls[0][1] is None
     sent_id = client.sent[0]["message_id"]
-    assert store.get_conversation_id(1001, sent_id) == "conv-123"
+    assert store.get_chat_conversation_id(1001) == "conv-123"
 
     replied_msg = SimpleNamespace(
         id=sent_id,
@@ -294,7 +294,7 @@ async def test_sends_error_when_run_turn_raises(tmp_path: Path):
 
     assert client.reactions == [{"chat_id": 1001, "message_id": 93, "emoji": "🐳"}]
     assert client.sent[-1]["text"] == "Error: subprocess crashed"
-    assert store.get_conversation_id(1001, client.sent[0]["message_id"]) is None
+    assert store.get_chat_conversation_id(1001) is None
 
 
 async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
@@ -316,3 +316,66 @@ async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
     assert bq.expandable is True
     assert bq.offset == 0
     assert bq.length == len(body)
+
+
+async def test_persists_conversation_across_rab_calls_and_resets_on_clear(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    runner_calls: list[tuple[str, str | None]] = []
+    counter = 0
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            nonlocal counter
+            runner_calls.append((prompt, conversation_id))
+            if conversation_id is None:
+                counter += 1
+                conv = f"conv-{counter}"
+            else:
+                conv = conversation_id
+            return AgyResult(conversation_id=conv, text=f"reply-{counter}", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+
+    await daemon.handle_message(client, _make_message(message_id=10, chat_id=1001, text="раб first", thread_id=1))
+    await daemon.handle_message(client, _make_message(message_id=11, chat_id=1001, text="раб second", thread_id=2))
+
+    assert runner_calls[0][1] is None
+    assert runner_calls[1][1] == "conv-1"
+    pre_clear_bot_msg_id = client.sent[0]["message_id"]
+
+    await daemon.handle_message(client, _make_message(message_id=12, chat_id=1001, text="/clear", thread_id=2))
+    assert client.sent[-1]["text"] == "Cleared"
+    assert client.sent[-1]["message_thread_id"] == 2
+    assert store.get_chat_conversation_id(1001) is None
+    assert len(client.reactions) == 2
+
+    replied_old = SimpleNamespace(
+        id=pre_clear_bot_msg_id,
+        chat=SimpleNamespace(id=1001),
+        from_user=SimpleNamespace(id=DEFAULT_SELF_USER_ID, username="agent"),
+        text="reply-1",
+    )
+    await daemon.handle_message(
+        client,
+        _make_message(message_id=13, chat_id=1001, text="follow up old", reply_to_message=replied_old),
+    )
+    assert runner_calls[2][1] is None
+    assert store.get_chat_conversation_id(1001) == "conv-2"
+
+
+async def test_clear_on_empty_chat_replies_cleared(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _NoopRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("run_turn must not be called on /clear")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner())
+    await daemon.handle_message(client, _make_message(message_id=50, chat_id=2002, text="/clear"))
+
+    assert client.sent[-1]["text"] == "Cleared"
+    assert client.reactions == []
