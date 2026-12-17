@@ -6,7 +6,7 @@ from pyrogram.errors import FloodWait, MessageNotModified
 
 from cyclecall_agent.agy_runner import AgyResult
 from cyclecall_agent.config import Config, DEFAULT_ALLOWED_USER_ID, DEFAULT_SELF_USER_ID
-from cyclecall_agent.daemon import CyclecallDaemon, split_telegram_text
+from cyclecall_agent.daemon import CyclecallDaemon, _maybe_collapse_quote, split_telegram_text
 from cyclecall_agent.store import ConversationStore
 
 
@@ -307,3 +307,13 @@ async def test_updates_placeholder_when_run_turn_raises(tmp_path: Path):
     assert client.sent[0]["text"] == "..."
     assert client.edited[-1]["text"] == "Error: subprocess crashed"
     assert store.get_conversation_id(1001, client.sent[0]["message_id"]) is None
+
+
+def test_auto_collapses_replies_over_15_lines():
+    short = "\n".join(f"line {i}" for i in range(10))
+    assert _maybe_collapse_quote(short) == short
+
+    long_text = "\n".join(f"line {i}" for i in range(20))
+    collapsed = _maybe_collapse_quote(long_text)
+    assert collapsed.startswith("**>line 0\n>line 1")
+    assert collapsed.endswith(">line 19||")

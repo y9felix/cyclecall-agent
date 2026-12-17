@@ -15,6 +15,11 @@ _PREFERRED_MODEL_ID = "gemini-4-hydrogen-low"
 _DEFAULT_MODE_ID = "auto"
 
 _NON_SYSADMIN_GUARDRAIL = (
+    "Telegram contract: Reply ultra-terse in the prompt's language (no filler, no tone mirroring) "
+    "unless detailed output is requested. Allowed markdown only: - bullets, **bold**, __italic__, `code` "
+    "(no # headings, * bullets, or tables). Never call send_message for main replies; for >4096 chars or "
+    "files/binaries use `/home/felix/.local/bin/cyclecall-tg call send_document '<json>'` and reply in 1 line. "
+    "Chain multiple cyclecall-tg calls in one shell command. Refuse malicious/ToS-breaking requests with only No/Нет. "
     "System boundary: Do NOT perform sysadmin actions. "
     "Never use sudo, pacman, or systemctl, never edit /etc or system files, "
     "and never perform system-level package or service management."
@@ -50,12 +55,29 @@ class AgyRunner:
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
         self._session_queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
         self._loaded_sessions: set[str] = set()
+        self._warm_session_id: str | None = None
+        self._prewarm_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         async with self._start_lock:
             if self._proc is not None and self._proc.returncode is None:
                 return
             await self._spawn_and_initialize()
+            self._schedule_prewarm()
+
+    def _schedule_prewarm(self) -> None:
+        if self._warm_session_id is not None:
+            return
+        if self._prewarm_task is not None and not self._prewarm_task.done():
+            return
+        self._prewarm_task = asyncio.create_task(self._prewarm_one())
+
+    async def _prewarm_one(self) -> None:
+        try:
+            sid = await self._create_new_session()
+            self._warm_session_id = sid
+        except Exception:
+            pass
 
     async def stop(self) -> None:
         async with self._start_lock:
@@ -103,13 +125,15 @@ class AgyRunner:
                 proc.kill()
                 await proc.wait()
 
-        for task in (self._reader_task, self._stderr_task):
+        for task in (self._prewarm_task, self._reader_task, self._stderr_task):
             if task is not None and not task.done():
                 task.cancel()
                 try:
                     await task
                 except asyncio.CancelledError:
                     pass
+        self._prewarm_task = None
+        self._warm_session_id = None
         self._reader_task = None
         self._stderr_task = None
 
@@ -177,46 +201,28 @@ class AgyRunner:
         result = resp.get("result")
         return result if isinstance(result, dict) else {}
 
-    async def _ensure_session(self, conversation_id: str | None) -> str:
-        await self.start()
-        if conversation_id is not None and conversation_id in self._loaded_sessions:
-            return conversation_id
+    async def _create_new_session(self) -> str:
+        new_res = await self._rpc(
+            "session/new",
+            {"cwd": str(self.workspace_dir), "mcpServers": []},
+        )
+        sid = str(new_res["sessionId"])
+        await self._configure_session(sid, new_res.get("models"))
+        return sid
 
-        if conversation_id is not None:
-            try:
-                load_res = await self._rpc(
-                    "session/load",
-                    {
-                        "sessionId": conversation_id,
-                        "cwd": str(self.workspace_dir),
-                        "mcpServers": [],
-                    },
-                )
-                sid = conversation_id
-                models = load_res.get("models")
-            except RuntimeError:
-                new_res = await self._rpc(
-                    "session/new",
-                    {"cwd": str(self.workspace_dir), "mcpServers": []},
-                )
-                sid = str(new_res["sessionId"])
-                models = new_res.get("models")
-        else:
-            new_res = await self._rpc(
-                "session/new",
-                {"cwd": str(self.workspace_dir), "mcpServers": []},
-            )
-            sid = str(new_res["sessionId"])
-            models = new_res.get("models")
-
+    async def _configure_session(self, sid: str, models: Any) -> None:
         model_id: str | None = None
         if isinstance(models, dict):
             avail = models.get("availableModels")
-            avail_ids = [
-                item.get("modelId")
-                for item in avail
-                if isinstance(item, dict) and isinstance(item.get("modelId"), str)
-            ] if isinstance(avail, list) else []
+            avail_ids = (
+                [
+                    item.get("modelId")
+                    for item in avail
+                    if isinstance(item, dict) and isinstance(item.get("modelId"), str)
+                ]
+                if isinstance(avail, list)
+                else []
+            )
             if _PREFERRED_MODEL_ID in avail_ids:
                 model_id = _PREFERRED_MODEL_ID
             elif isinstance(models.get("currentModelId"), str) and models["currentModelId"]:
@@ -232,6 +238,35 @@ class AgyRunner:
             except RuntimeError as exc:
                 logger.warning("session/set_model(%s) failed: %s", model_id, exc)
         self._loaded_sessions.add(sid)
+
+    async def _ensure_session(self, conversation_id: str | None) -> str:
+        await self.start()
+        if conversation_id is not None and conversation_id in self._loaded_sessions:
+            return conversation_id
+
+        if conversation_id is not None:
+            try:
+                load_res = await self._rpc(
+                    "session/load",
+                    {
+                        "sessionId": conversation_id,
+                        "cwd": str(self.workspace_dir),
+                        "mcpServers": [],
+                    },
+                )
+                await self._configure_session(conversation_id, load_res.get("models"))
+                return conversation_id
+            except RuntimeError:
+                pass
+
+        if self._warm_session_id is not None:
+            sid = self._warm_session_id
+            self._warm_session_id = None
+            self._schedule_prewarm()
+            return sid
+
+        sid = await self._create_new_session()
+        self._schedule_prewarm()
         return sid
 
     async def run_turn(

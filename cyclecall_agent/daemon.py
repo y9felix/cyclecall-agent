@@ -86,6 +86,19 @@ def _format_final_text(status: str, text: str, error: str | None) -> str:
     return f"Error: {detail}"
 
 
+def _maybe_collapse_quote(text: str, max_lines: int = 15, limit: int = 4096) -> str:
+    if text.startswith("**>") or text.startswith(">"):
+        return text
+    lines = text.splitlines()
+    if len(lines) <= max_lines:
+        return text
+    quoted_lines = [f">{line}" for line in lines]
+    collapsed = "**" + "\n".join(quoted_lines) + "||"
+    if len(collapsed) <= limit:
+        return collapsed
+    return text
+
+
 async def _call_with_floodwait(coro_factory: Any) -> Any:
     for attempt in range(_MAX_FLOOD_RETRIES):
         try:
@@ -210,7 +223,9 @@ class CyclecallDaemon:
             final_text = f"Error: {exc}"
             result = None
         else:
-            final_text = _format_final_text(result.status, result.text, result.error)
+            final_text = _maybe_collapse_quote(
+                _format_final_text(result.status, result.text, result.error)
+            )
 
         chunks = split_telegram_text(final_text, limit=4096)
 
