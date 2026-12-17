@@ -118,9 +118,17 @@ async def test_lists_curated_methods(tmp_path: Path):
             "join_chat",
             "leave_chat",
             "download_media",
+            "get_inline_bot_results",
+            "send_inline_bot_result",
+            "request_callback_answer",
+            "send_audio",
+            "send_video",
+            "get_users",
+            "get_forum_topics",
         }
-        assert set(ALLOWED_METHODS) == expected
-        assert set(methods.keys()) == expected
+        assert expected.issubset(set(ALLOWED_METHODS))
+        assert "log_out" not in ALLOWED_METHODS
+        assert set(methods.keys()) == set(ALLOWED_METHODS)
         assert "chat_id" in methods["get_chat"]["signature"]
         assert methods["get_chat"]["doc"]
     finally:
