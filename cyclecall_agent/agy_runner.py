@@ -68,6 +68,8 @@ class AgyRunner:
             "acp",
             "--stdio",
             "--dangerously-skip-permissions",
+            "--app-data-dir",
+            "cyclecall-cli",
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,

@@ -155,7 +155,14 @@ async def test_reuses_persistent_acp_process_and_streams_chunks(monkeypatch, tmp
     await runner.stop()
 
     assert len(spawn_calls) == 1
-    assert spawn_calls[0][:4] == ("agy", "acp", "--stdio", "--dangerously-skip-permissions")
+    assert spawn_calls[0][:6] == (
+        "agy",
+        "acp",
+        "--stdio",
+        "--dangerously-skip-permissions",
+        "--app-data-dir",
+        "cyclecall-cli",
+    )
     assert res1.status == "SUCCESS"
     assert res1.conversation_id == "sess-1"
     assert res1.text == "Hello world!"
