@@ -42,7 +42,12 @@ class _FakeStderr:
 
 
 class _FakeAcpProc:
-    def __init__(self, prompt_delay: float = 0.0, error_on_prompt: bool = False) -> None:
+    def __init__(
+        self,
+        prompt_delay: float = 0.0,
+        error_on_prompt: bool = False,
+        emit_tools: bool = False,
+    ) -> None:
         self.returncode: int | None = None
         self.stdout = _FakeStdout()
         self.stderr = _FakeStderr()
@@ -50,6 +55,7 @@ class _FakeAcpProc:
         self.requests: list[dict[str, Any]] = []
         self.prompt_delay = prompt_delay
         self.error_on_prompt = error_on_prompt
+        self.emit_tools = emit_tools
         self._session_counter = 0
 
     def _handle_rpc(self, msg: dict[str, Any]) -> None:
@@ -94,6 +100,52 @@ class _FakeAcpProc:
                 {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "boom"}}
             )
             return
+        if self.emit_tools:
+            self.stdout.push_json(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "agent_thought_chunk",
+                            "content": {"type": "text", "text": "hmm"},
+                        },
+                    },
+                }
+            )
+            self.stdout.push_json(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call",
+                            "toolCallId": "c1",
+                            "name": "run_command",
+                            "title": "echo hello",
+                            "status": "in_progress",
+                        },
+                    },
+                }
+            )
+            self.stdout.push_json(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": {
+                        "sessionId": sid,
+                        "update": {
+                            "sessionUpdate": "tool_call_update",
+                            "toolCallId": "c1",
+                            "name": "run_command",
+                            "title": "echo hello",
+                            "status": "completed",
+                        },
+                    },
+                }
+            )
         self.stdout.push_json(
             {
                 "jsonrpc": "2.0",
@@ -247,3 +299,28 @@ async def test_handles_error_rpc_response(monkeypatch, tmp_path: Path):
 
     assert res.status == "ERROR"
     assert res.error == "boom"
+
+
+async def test_streams_thinking_and_tool_updates_without_polluting_final_text(
+    monkeypatch, tmp_path: Path
+):
+    proc = _FakeAcpProc(emit_tools=True)
+
+    async def fake_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    runner = AgyRunner(workspace_dir=tmp_path)
+    previews: list[str] = []
+
+    async def on_text(text: str) -> None:
+        previews.append(text)
+
+    res = await runner.run_turn("run echo", on_text=on_text)
+    await runner.stop()
+
+    assert previews[0] == "[thinking]"
+    assert "[run_command] echo hello (in_progress)" in previews[1]
+    assert "[run_command] echo hello (completed)" in previews[2]
+    assert res.text == "Hello world!"

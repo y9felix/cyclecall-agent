@@ -266,26 +266,58 @@ class AgyRunner:
         self._session_queues[sid] = queue
         text_parts: list[str] = []
         accumulated_text = ""
+        thinking = False
+        tools: dict[str, tuple[str, str, str]] = {}
+        last_preview = ""
         stop_consumer = asyncio.Event()
 
+        def build_preview() -> str:
+            lines: list[str] = []
+            if thinking and not accumulated_text:
+                lines.append("[thinking]")
+            for name, title, status in list(tools.values())[-8:]:
+                if title:
+                    lines.append(f"[{name}] {title} ({status})")
+                else:
+                    lines.append(f"[{name}] ({status})")
+            if lines and accumulated_text:
+                return "\n".join(lines) + "\n\n" + accumulated_text
+            if lines:
+                return "\n".join(lines)
+            return accumulated_text
+
         async def consume_updates() -> None:
-            nonlocal accumulated_text
+            nonlocal accumulated_text, thinking, last_preview
             while not stop_consumer.is_set() or not queue.empty():
                 try:
                     update = await asyncio.wait_for(queue.get(), timeout=0.05)
                 except asyncio.TimeoutError:
                     continue
-                if update.get("sessionUpdate") != "agent_message_chunk":
+                kind = update.get("sessionUpdate")
+                if kind == "agent_thought_chunk":
+                    thinking = True
+                elif kind in ("tool_call", "tool_call_update"):
+                    call_id = str(update.get("toolCallId") or len(tools))
+                    prev = tools.get(call_id, ("tool", "", "in_progress"))
+                    name = str(update.get("name") or update.get("kind") or prev[0])
+                    title = str(update.get("title") if update.get("title") is not None else prev[1])
+                    status = str(update.get("status") or prev[2])
+                    tools[call_id] = (name, title, status)
+                elif kind == "agent_message_chunk":
+                    content = update.get("content")
+                    if isinstance(content, dict):
+                        delta = content.get("text")
+                        if isinstance(delta, str) and delta:
+                            text_parts.append(delta)
+                            accumulated_text = "".join(text_parts)
+                else:
                     continue
-                content = update.get("content")
-                if not isinstance(content, dict):
-                    continue
-                delta = content.get("text")
-                if isinstance(delta, str) and delta:
-                    text_parts.append(delta)
-                    accumulated_text = "".join(text_parts)
-                    if on_text is not None:
-                        await on_text(accumulated_text)
+
+                if on_text is not None:
+                    preview = build_preview()
+                    if preview and preview != last_preview:
+                        last_preview = preview
+                        await on_text(preview)
 
         consumer_task = asyncio.create_task(consume_updates())
         try:
