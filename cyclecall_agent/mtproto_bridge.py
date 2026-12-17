@@ -234,6 +234,7 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "enable_stealth_mode",
     "check_username",
     "set_username",
+    "inline_send",
     "raw_invoke",
 )
 
@@ -365,6 +366,11 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
             "signature": "(fn: str, kwargs: dict | None = None)",
             "doc": "Invoke a raw MTProto TL function (e.g. 'messages.GetSavedGifs').",
         }
+    if name == "inline_send":
+        return {
+            "signature": "(chat_id: int | str, bot: str, query: str, index: int = 0, reply_to_message_id: int | None = None, message_thread_id: int | None = None, offset: str = '')",
+            "doc": "Query an inline bot and immediately send the selected result.",
+        }
     fn = getattr(client, name, None)
     kurigram_fn = getattr(Client, name, None)
     target = fn if fn is not None else kurigram_fn
@@ -439,6 +445,9 @@ class MtprotoBridge:
         if not isinstance(kwargs, dict):
             return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
 
+        if method == "inline_send":
+            return await self._handle_inline_send(kwargs)
+
         if method == "raw_invoke":
             fn_name = kwargs.get("fn")
             if not isinstance(fn_name, str) or not fn_name:
@@ -495,3 +504,44 @@ class MtprotoBridge:
             return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
 
         return web.json_response({"ok": True, "result": _serialize(result)})
+
+    async def _handle_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
+        chat_id = kwargs.get("chat_id")
+        bot = kwargs.get("bot")
+        query = kwargs.get("query")
+        if chat_id is None or not isinstance(bot, str) or not bot or not isinstance(query, str):
+            return web.json_response({"error": "Missing or invalid 'chat_id', 'bot', or 'query'"}, status=400)
+
+        index = kwargs.get("index", 0)
+        if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+            return web.json_response({"error": "'index' must be a non-negative integer"}, status=400)
+
+        offset = kwargs.get("offset", "")
+        if not isinstance(offset, str):
+            return web.json_response({"error": "'offset' must be a string"}, status=400)
+
+        try:
+            inline_res = await self._client.get_inline_bot_results(bot=bot, query=query, offset=offset)
+            results = inline_res.get("results") if isinstance(inline_res, Mapping) else getattr(inline_res, "results", None)
+            if not results:
+                return web.json_response({"error": "No inline results"}, status=404)
+            if index >= len(results):
+                return web.json_response({"error": f"Result index {index} out of range"}, status=400)
+            chosen = results[index]
+            query_id = inline_res.get("query_id") if isinstance(inline_res, Mapping) else getattr(inline_res, "query_id", None)
+            result_id = chosen.get("id") if isinstance(chosen, Mapping) else getattr(chosen, "id", None)
+            send_kwargs: dict[str, Any] = {
+                "chat_id": chat_id,
+                "query_id": query_id,
+                "result_id": result_id,
+            }
+            for opt_key in ("reply_to_message_id", "message_thread_id"):
+                if kwargs.get(opt_key) is not None:
+                    send_kwargs[opt_key] = kwargs[opt_key]
+            sent = await self._client.send_inline_bot_result(**send_kwargs)
+        except TypeError as exc:
+            return web.json_response({"error": f"TypeError: {exc}"}, status=400)
+        except Exception as exc:
+            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+
+        return web.json_response({"ok": True, "result": _serialize(sent)})

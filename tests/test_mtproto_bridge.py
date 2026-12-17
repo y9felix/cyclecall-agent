@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import stat
+from types import SimpleNamespace
 
 import aiohttp
 from pyrogram import types
@@ -408,5 +409,88 @@ async def test_coerces_input_media_dicts_for_media_group_and_edit(tmp_path: Path
 
 
 def test_expanded_methods_present_in_allowlist():
-    for name in ("compose_text_with_ai", "set_slow_mode", "get_owned_sticker_sets", "send_story", "send_checklist"):
+    for name in ("compose_text_with_ai", "set_slow_mode", "get_owned_sticker_sets", "send_story", "send_checklist", "inline_send"):
         assert name in ALLOWED_METHODS
+
+
+async def test_inline_send_success_and_errors(tmp_path):
+    class InlineClient:
+        def __init__(self):
+            self.calls = []
+            self.results = [SimpleNamespace(id="res-0"), SimpleNamespace(id="res-1")]
+
+        async def get_inline_bot_results(self, **kwargs):
+            self.calls.append(("get_inline_bot_results", kwargs))
+            return SimpleNamespace(query_id=98765, results=self.results)
+
+        async def send_inline_bot_result(self, **kwargs):
+            self.calls.append(("send_inline_bot_result", kwargs))
+            return SimpleNamespace(id=555, chat_id=kwargs["chat_id"])
+
+    client = InlineClient()
+    sock = tmp_path / "mtproto.sock"
+    bridge = MtprotoBridge(client=client, socket_path=sock)
+    await bridge.start()
+    try:
+        connector = aiohttp.UnixConnector(path=str(sock))
+        async with aiohttp.ClientSession(connector=connector) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "inline_send",
+                    "kwargs": {
+                        "chat_id": -100123,
+                        "bot": "nowtrackbot",
+                        "query": "on sight",
+                        "index": 1,
+                        "reply_to_message_id": 42,
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                body = await resp.json()
+                assert body["ok"] is True
+                assert body["result"]["id"] == 555
+                assert client.calls == [
+                    ("get_inline_bot_results", {"bot": "nowtrackbot", "query": "on sight", "offset": ""}),
+                    (
+                        "send_inline_bot_result",
+                        {
+                            "chat_id": -100123,
+                            "query_id": 98765,
+                            "result_id": "res-1",
+                            "reply_to_message_id": 42,
+                        },
+                    ),
+                ]
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "inline_send",
+                    "kwargs": {"chat_id": -100123, "bot": "nowtrackbot", "query": "x", "index": 9},
+                },
+            ) as resp:
+                assert resp.status == 400
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "inline_send",
+                    "kwargs": {"chat_id": -100123, "bot": "nowtrackbot"},
+                },
+            ) as resp:
+                assert resp.status == 400
+
+            client.results = []
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "inline_send",
+                    "kwargs": {"chat_id": -100123, "bot": "nowtrackbot", "query": "missing"},
+                },
+            ) as resp:
+                assert resp.status == 404
+    finally:
+        await bridge.stop()
+
