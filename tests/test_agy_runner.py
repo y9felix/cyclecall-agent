@@ -344,3 +344,13 @@ async def test_prewarm_discards_session_if_set_model_fails_and_falls_back_when_m
     assert res.conversation_id == "sess-2"
     set_model_calls = [r for r in proc.requests if r["method"] == "session/set_model"]
     assert any(r["params"] == {"sessionId": "sess-2", "modelId": "gemini-4-hydrogen-medium"} for r in set_model_calls)
+
+
+def test_guardrail_inlines_cyclecall_tg_cheatsheet_and_bots():
+    from cyclecall_agent.agy_runner import _build_full_prompt
+
+    prompt = _build_full_prompt("hi")
+    assert "inline_send" in prompt
+    assert "nowtrackbot" in prompt
+    assert "falseetcbot" in prompt
+    assert "Never use sudo" in prompt
