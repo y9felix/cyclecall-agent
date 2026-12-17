@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 _STDOUT_LIMIT = 4 * 1024 * 1024
 _PREFERRED_MODEL_ID = "gemini-4-hydrogen-low"
-_DEFAULT_MODE_ID = "auto"
+_DEFAULT_MODE_ID = "accept-edits"
 
 _NON_SYSADMIN_GUARDRAIL = (
     "Telegram contract: Reply ultra-terse in the prompt's language (no filler, no tone mirroring) "
@@ -231,7 +231,10 @@ class AgyRunner:
                 model_id = avail_ids[0]
 
         logger.info("session %s models=%s", sid, models)
-        await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
+        try:
+            await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
+        except RuntimeError as exc:
+            logger.warning("session/set_mode(%s) failed: %s", _DEFAULT_MODE_ID, exc)
         if model_id is not None:
             try:
                 await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
