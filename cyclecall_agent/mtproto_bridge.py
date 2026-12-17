@@ -11,6 +11,13 @@ from typing import Any
 
 from aiohttp import web
 from pyrogram import Client, raw
+from pyrogram.types import (
+    InputMediaAnimation,
+    InputMediaAudio,
+    InputMediaDocument,
+    InputMediaPhoto,
+    InputMediaVideo,
+)
 
 
 ALLOWED_METHODS: tuple[str, ...] = (
@@ -112,6 +119,121 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "view_stories",
     "view_messages",
     "send_chat_action",
+    "get_dialogs_count",
+    "get_chat_photos_count",
+    "get_chat_audios",
+    "get_chat_audios_count",
+    "get_chat_settings",
+    "get_contacts_count",
+    "get_discussion_replies_count",
+    "get_forum_topics_by_id",
+    "search_messages_count",
+    "search_global_count",
+    "search_posts_count",
+    "get_send_as_chats",
+    "get_personal_channels",
+    "get_boosts_status",
+    "get_boosts",
+    "get_available_effects",
+    "get_default_emoji_statuses",
+    "get_app_config",
+    "get_chat_invite_link",
+    "get_chat_invite_link_joiners",
+    "get_chat_invite_link_joiners_count",
+    "get_chat_join_requests",
+    "get_chat_admins_with_invite_links",
+    "get_chat_admin_invite_links",
+    "get_chat_admin_invite_links_count",
+    "send_live_photo",
+    "send_checklist",
+    "add_checklist_tasks",
+    "mark_checklist_tasks_as_done",
+    "edit_message_checklist",
+    "add_poll_option",
+    "delete_poll_option",
+    "compose_text_with_ai",
+    "fix_text_with_ai",
+    "mark_chat_unread",
+    "unpin_all_chat_messages",
+    "unpin_all_forum_topic_messages",
+    "delete_message_reaction",
+    "delete_all_message_reactions",
+    "start_bot",
+    "add_chat_members",
+    "edit_forum_topic",
+    "pin_forum_topic",
+    "close_general_forum_topic",
+    "reopen_general_forum_topic",
+    "hide_general_forum_topic",
+    "unhide_general_forum_topic",
+    "toggle_forum_topics",
+    "set_slow_mode",
+    "set_administrator_title",
+    "set_chat_member_tag",
+    "set_chat_permissions",
+    "set_chat_photo",
+    "delete_chat_photo",
+    "set_chat_ttl",
+    "set_chat_protected_content",
+    "set_send_as_chat",
+    "approve_chat_join_request",
+    "decline_chat_join_request",
+    "approve_all_chat_join_requests",
+    "decline_all_chat_join_requests",
+    "edit_chat_invite_link",
+    "revoke_chat_invite_link",
+    "delete_chat_invite_link",
+    "add_favorite_sticker",
+    "remove_favorite_sticker",
+    "add_recent_sticker",
+    "remove_recent_sticker",
+    "clear_recent_stickers",
+    "get_owned_sticker_sets",
+    "create_new_sticker_set",
+    "add_sticker_to_set",
+    "replace_sticker_in_set",
+    "delete_sticker_from_set",
+    "set_sticker_set_title",
+    "set_sticker_set_thumbnail",
+    "upload_sticker_file",
+    "add_contact",
+    "delete_contacts",
+    "import_contacts",
+    "set_contact_note",
+    "block_user",
+    "unblock_user",
+    "get_blocked_message_senders",
+    "get_archived_stories",
+    "get_pinned_stories",
+    "get_story_views",
+    "read_chat_stories",
+    "can_post_stories",
+    "send_story",
+    "forward_story",
+    "copy_story",
+    "edit_story_caption",
+    "pin_chat_stories",
+    "unpin_chat_stories",
+    "hide_chat_stories",
+    "show_chat_stories",
+    "create_folder",
+    "edit_folder",
+    "delete_folder",
+    "join_folder",
+    "leave_folder",
+    "reorder_folders",
+    "create_folder_invite_link",
+    "get_folder_invite_links",
+    "check_chat_folder_invite_link",
+    "get_chats_for_folder_invite_link",
+    "update_profile",
+    "set_profile_photo",
+    "delete_profile_photos",
+    "set_emoji_status",
+    "update_status",
+    "enable_stealth_mode",
+    "check_username",
+    "set_username",
     "raw_invoke",
 )
 
@@ -131,6 +253,40 @@ _BLOCKED_RAW_FUNCTIONS = frozenset(
 
 _ALLOWED_METHOD_SET = frozenset(ALLOWED_METHODS)
 _DEFAULT_STREAM_LIMIT = 100
+_INPUT_MEDIA_MAP = {
+    "photo": InputMediaPhoto,
+    "video": InputMediaVideo,
+    "document": InputMediaDocument,
+    "audio": InputMediaAudio,
+    "animation": InputMediaAnimation,
+}
+
+
+def _coerce_input_media(item: Any) -> Any:
+    if not isinstance(item, dict):
+        return item
+    params = dict(item)
+    media_type = params.pop("type", None)
+    if media_type is None:
+        for key in _INPUT_MEDIA_MAP:
+            if key in params:
+                media_type = key
+                params["media"] = params.pop(key)
+                break
+        if media_type is None:
+            media_type = "photo"
+    cls = _INPUT_MEDIA_MAP.get(str(media_type).lower())
+    if cls is None:
+        raise TypeError(f"Unsupported media type: {media_type}")
+    return cls(**params)
+
+
+def _coerce_kwargs(method: str, kwargs: dict[str, Any]) -> dict[str, Any]:
+    if method == "send_media_group" and isinstance(kwargs.get("media"), list):
+        return {**kwargs, "media": [_coerce_input_media(item) for item in kwargs["media"]]}
+    if method == "edit_message_media" and isinstance(kwargs.get("media"), dict):
+        return {**kwargs, "media": _coerce_input_media(kwargs["media"])}
+    return kwargs
 
 
 def _serialize(value: Any, ancestors: frozenset[int] = frozenset()) -> Any:
@@ -311,7 +467,8 @@ class MtprotoBridge:
             return web.json_response({"error": f"Client does not implement '{method}'"}, status=501)
 
         try:
-            result = fn(**kwargs)
+            call_kwargs = _coerce_kwargs(method, kwargs)
+            result = fn(**call_kwargs)
             if inspect.isawaitable(result):
                 result = await result
             if inspect.isasyncgen(result) or hasattr(result, "__aiter__"):

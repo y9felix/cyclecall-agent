@@ -47,6 +47,14 @@ class _FakeClient:
         self.calls.append(("invoke", {"query": getattr(query, "QUALNAME", type(query).__name__)}))
         return {"gifs": []}
 
+    async def send_media_group(self, chat_id: int | str, media: list):
+        self.calls.append(("send_media_group", {"chat_id": chat_id, "media": media}))
+        return media
+
+    async def edit_message_media(self, chat_id: int | str, message_id: int, media):
+        self.calls.append(("edit_message_media", {"chat_id": chat_id, "message_id": message_id, "media": media}))
+        return media
+
     async def get_chat(self, chat_id: int | str, force_full: bool = True):
         self.calls.append(("get_chat", {"chat_id": chat_id, "force_full": force_full}))
         return _FakeChat(
@@ -335,3 +343,70 @@ def test_serialize_preserves_tl_core_list():
     serialized = _serialize(decoded)
     assert serialized["hash"] == 123
     assert serialized["gifs"] == [{"id": 456, "_type": "types.DocumentEmpty"}]
+
+
+async def test_coerces_input_media_dicts_for_media_group_and_edit(tmp_path: Path):
+    socket_path = tmp_path / "b.sock"
+    client = _FakeClient()
+    bridge = MtprotoBridge(client=client, socket_path=socket_path)
+    await bridge.start()
+    try:
+        async with _unix_session(socket_path) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "send_media_group",
+                    "kwargs": {
+                        "chat_id": -100123,
+                        "media": [
+                            {"type": "photo", "media": "/tmp/a.jpg", "caption": "first"},
+                            {"video": "/tmp/b.mp4"},
+                            {"media": "/tmp/c.jpg"},
+                        ],
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                sent_media = client.calls[-1][1]["media"]
+                assert isinstance(sent_media[0], types.InputMediaPhoto)
+                assert sent_media[0].media == "/tmp/a.jpg"
+                assert sent_media[0].caption == "first"
+                assert isinstance(sent_media[1], types.InputMediaVideo)
+                assert sent_media[1].media == "/tmp/b.mp4"
+                assert isinstance(sent_media[2], types.InputMediaPhoto)
+                assert sent_media[2].media == "/tmp/c.jpg"
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "edit_message_media",
+                    "kwargs": {
+                        "chat_id": -100123,
+                        "message_id": 10,
+                        "media": {"type": "document", "media": "/tmp/doc.pdf"},
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                edited_media = client.calls[-1][1]["media"]
+                assert isinstance(edited_media, types.InputMediaDocument)
+                assert edited_media.media == "/tmp/doc.pdf"
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "send_media_group",
+                    "kwargs": {
+                        "chat_id": -100123,
+                        "media": [{"type": "bogus", "media": "/tmp/x"}],
+                    },
+                },
+            ) as resp:
+                assert resp.status == 400
+    finally:
+        await bridge.stop()
+
+
+def test_expanded_methods_present_in_allowlist():
+    for name in ("compose_text_with_ai", "set_slow_mode", "get_owned_sticker_sets", "send_story", "send_checklist"):
+        assert name in ALLOWED_METHODS
