@@ -271,3 +271,7 @@ async def run_daemon(config: Config) -> None:
 def main() -> None:
     config = load_config()
     asyncio.run(run_daemon(config))
+
+
+if __name__ == "__main__":
+    main()
