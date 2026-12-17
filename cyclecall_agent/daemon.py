@@ -94,26 +94,58 @@ def _is_zap_emoji(reaction: Any) -> bool:
     )
 
 
-def _has_allowed_zap_reaction(
+def _peer_reactions_have_zap(reactions: list[Any], allowed_user_id: int) -> bool:
+    return any(
+        not getattr(rxn, "my", False)
+        and utils.get_peer_id(rxn.peer_id) == allowed_user_id
+        and _is_zap_emoji(rxn.reaction)
+        for rxn in reactions
+    )
+
+
+async def _has_allowed_zap_reaction(
+    client: Any,
     update: raw.types.UpdateMessageReactions,
     chat_id: int,
     allowed_user_id: int,
 ) -> bool:
     recent = getattr(update.reactions, "recent_reactions", None)
     if recent is not None:
-        return any(
-            not getattr(rxn, "my", False)
-            and utils.get_peer_id(rxn.peer_id) == allowed_user_id
-            and _is_zap_emoji(rxn.reaction)
-            for rxn in recent
-        )
+        return _peer_reactions_have_zap(recent, allowed_user_id)
+
+    results = getattr(update.reactions, "results", None) or []
+    has_other_zap = any(
+        getattr(cnt, "chosen_order", None) is None and _is_zap_emoji(cnt.reaction)
+        for cnt in results
+    )
+    if not has_other_zap:
+        return False
+
+    can_see_list = bool(getattr(update.reactions, "can_see_list", False))
+    logger.info(
+        "zap reaction update chat=%s msg=%s recent=None can_see_list=%s",
+        chat_id,
+        update.msg_id,
+        can_see_list,
+    )
     if chat_id == allowed_user_id:
-        results = getattr(update.reactions, "results", None) or []
-        return any(
-            getattr(cnt, "chosen_order", None) is None and _is_zap_emoji(cnt.reaction)
-            for cnt in results
+        return True
+    if not can_see_list:
+        return False
+    try:
+        peer = await client.resolve_peer(chat_id)
+        res = await client.invoke(
+            raw.functions.messages.GetMessageReactionsList(
+                peer=peer,
+                id=update.msg_id,
+                reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                limit=20,
+            )
         )
-    return False
+    except Exception as exc:
+        logger.warning("GetMessageReactionsList failed: %s", exc)
+        return False
+    return _peer_reactions_have_zap(getattr(res, "reactions", None) or [], allowed_user_id)
 
 
 def _format_final_text(status: str, text: str, error: str | None) -> str:
@@ -281,7 +313,7 @@ class CyclecallDaemon:
         chat_id = utils.get_peer_id(update.peer)
         msg_id = update.msg_id
         key = (chat_id, msg_id)
-        if not _has_allowed_zap_reaction(update, chat_id, self.config.allowed_user_id):
+        if not await _has_allowed_zap_reaction(client, update, chat_id, self.config.allowed_user_id):
             self._handled_zap_reactions.discard(key)
             return
         if key in self._handled_zap_reactions:

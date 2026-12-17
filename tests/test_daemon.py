@@ -68,8 +68,17 @@ class _FakeClient:
         self.actions: list[dict] = []
         self.downloads: list[dict] = []
         self.messages_by_key: dict[tuple[int, int], SimpleNamespace] = {}
+        self.reaction_list_responses: list[Any] = []
         self._next_id = 500
         self._send_side_effects = list(send_side_effects or [])
+
+    async def resolve_peer(self, peer_id: int) -> raw.types.InputPeerEmpty:
+        return raw.types.InputPeerEmpty()
+
+    async def invoke(self, query: Any) -> Any:
+        if self.reaction_list_responses:
+            return self.reaction_list_responses.pop(0)
+        return SimpleNamespace(reactions=[])
 
     async def get_messages(self, chat_id: int, message_ids: int) -> SimpleNamespace | None:
         return self.messages_by_key.get((chat_id, message_ids))
@@ -456,6 +465,54 @@ async def test_zap_reaction_from_other_user_or_other_emoji_is_ignored(tmp_path: 
     assert client.sent == []
 
 
+async def test_zap_reaction_queries_reactions_list_when_recent_reactions_missing(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1000000001001, 90)] = _make_message(
+        message_id=90,
+        chat_id=-1000000001001,
+        user_id=99999,
+        username="someone",
+        text="group question",
+    )
+    client.reaction_list_responses.append(
+        SimpleNamespace(
+            reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ]
+        )
+    )
+    runner_calls: list[str] = []
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            runner_calls.append(prompt)
+            return AgyResult(conversation_id="conv-grp", text="group answer", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+    update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChannel(channel_id=1001),
+        msg_id=90,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            can_see_list=True,
+            recent_reactions=None,
+        ),
+    )
+
+    await daemon.handle_raw_update(client, update, {}, {})
+
+    assert len(runner_calls) == 1
+    assert "group question" in runner_calls[0]
+    assert client.sent[-1]["text"] == "group answer"
+    assert client.sent[-1]["reply_to_message_id"] == 90
+
+
 async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
     short = "\n".join(f"line {i}" for i in range(10))
     text_short, kwargs_short = await _prepare_final_message(None, short)
@@ -657,6 +714,54 @@ async def test_zap_reaction_from_other_user_or_other_emoji_is_ignored(tmp_path: 
     await daemon.handle_raw_update(client, other_user_zap, {}, {})
     await daemon.handle_raw_update(client, allowed_thumbs_up, {}, {})
     assert client.sent == []
+
+
+async def test_zap_reaction_queries_reactions_list_when_recent_reactions_missing(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1000000001001, 90)] = _make_message(
+        message_id=90,
+        chat_id=-1000000001001,
+        user_id=99999,
+        username="someone",
+        text="group question",
+    )
+    client.reaction_list_responses.append(
+        SimpleNamespace(
+            reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ]
+        )
+    )
+    runner_calls: list[str] = []
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            runner_calls.append(prompt)
+            return AgyResult(conversation_id="conv-grp", text="group answer", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+    update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChannel(channel_id=1001),
+        msg_id=90,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            can_see_list=True,
+            recent_reactions=None,
+        ),
+    )
+
+    await daemon.handle_raw_update(client, update, {}, {})
+
+    assert len(runner_calls) == 1
+    assert "group question" in runner_calls[0]
+    assert client.sent[-1]["text"] == "group answer"
+    assert client.sent[-1]["reply_to_message_id"] == 90
     assert len(client.reactions) == 2
 
     replied_old = SimpleNamespace(
@@ -865,3 +970,51 @@ async def test_zap_reaction_from_other_user_or_other_emoji_is_ignored(tmp_path: 
     await daemon.handle_raw_update(client, other_user_zap, {}, {})
     await daemon.handle_raw_update(client, allowed_thumbs_up, {}, {})
     assert client.sent == []
+
+
+async def test_zap_reaction_queries_reactions_list_when_recent_reactions_missing(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    client.messages_by_key[(-1000000001001, 90)] = _make_message(
+        message_id=90,
+        chat_id=-1000000001001,
+        user_id=99999,
+        username="someone",
+        text="group question",
+    )
+    client.reaction_list_responses.append(
+        SimpleNamespace(
+            reactions=[
+                raw.types.MessagePeerReaction(
+                    peer_id=raw.types.PeerUser(user_id=DEFAULT_ALLOWED_USER_ID),
+                    date=1,
+                    reaction=raw.types.ReactionEmoji(emoticon="⚡"),
+                )
+            ]
+        )
+    )
+    runner_calls: list[str] = []
+
+    class _FakeRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            runner_calls.append(prompt)
+            return AgyResult(conversation_id="conv-grp", text="group answer", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FakeRunner())
+    update = raw.types.UpdateMessageReactions(
+        peer=raw.types.PeerChannel(channel_id=1001),
+        msg_id=90,
+        reactions=raw.types.MessageReactions(
+            results=[raw.types.ReactionCount(reaction=raw.types.ReactionEmoji(emoticon="⚡"), count=1)],
+            can_see_list=True,
+            recent_reactions=None,
+        ),
+    )
+
+    await daemon.handle_raw_update(client, update, {}, {})
+
+    assert len(runner_calls) == 1
+    assert "group question" in runner_calls[0]
+    assert client.sent[-1]["text"] == "group answer"
+    assert client.sent[-1]["reply_to_message_id"] == 90
