@@ -1,294 +1,242 @@
 import asyncio
 import json
 from pathlib import Path
+from typing import Any
 
-from cyclecall_agent.agy_runner import AgyResult, AgyRunner
+from cyclecall_agent.agy_runner import AgyRunner
 
 
-class _FakeStream:
-    def __init__(self, lines: list[bytes], delay: float = 0.0) -> None:
-        self._lines = list(lines)
-        self._delay = delay
+class _FakeStdin:
+    def __init__(self, on_line: Any) -> None:
+        self._on_line = on_line
+        self._buf = b""
+
+    def write(self, data: bytes) -> None:
+        self._buf += data
+        while b"\n" in self._buf:
+            line, self._buf = self._buf.split(b"\n", 1)
+            self._on_line(json.loads(line.decode("utf-8")))
+
+    async def drain(self) -> None:
+        await asyncio.sleep(0)
+
+
+class _FakeStdout:
+    def __init__(self) -> None:
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
+
+    def push_json(self, obj: dict[str, Any]) -> None:
+        self._queue.put_nowait((json.dumps(obj) + "\n").encode("utf-8"))
+
+    def push_eof(self) -> None:
+        self._queue.put_nowait(b"")
 
     async def readline(self) -> bytes:
-        if self._delay:
-            await asyncio.sleep(self._delay)
-        if not self._lines:
-            return b""
-        return self._lines.pop(0)
+        return await self._queue.get()
 
+
+class _FakeStderr:
     async def read(self) -> bytes:
-        return b"".join(self._lines)
+        await asyncio.sleep(0.01)
+        return b""
 
 
-class _FakeProcess:
-    def __init__(
-        self,
-        stdout_lines: list[bytes],
-        stderr_data: bytes = b"",
-        returncode: int = 0,
-        line_delay: float = 0.0,
-    ) -> None:
-        self.stdout = _FakeStream(stdout_lines, delay=line_delay)
-        self.stderr = _FakeStream([stderr_data] if stderr_data else [])
+class _FakeAcpProc:
+    def __init__(self, prompt_delay: float = 0.0, error_on_prompt: bool = False) -> None:
         self.returncode: int | None = None
-        self._final_returncode = returncode
+        self.stdout = _FakeStdout()
+        self.stderr = _FakeStderr()
+        self.stdin = _FakeStdin(self._handle_rpc)
+        self.requests: list[dict[str, Any]] = []
+        self.prompt_delay = prompt_delay
+        self.error_on_prompt = error_on_prompt
+        self._session_counter = 0
 
-    async def wait(self) -> int:
-        self.returncode = self._final_returncode
-        return self._final_returncode
+    def _handle_rpc(self, msg: dict[str, Any]) -> None:
+        self.requests.append(msg)
+        req_id = msg["id"]
+        method = msg["method"]
+        params = msg.get("params", {})
+
+        if method == "initialize":
+            self.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+        elif method == "session/new":
+            self._session_counter += 1
+            sid = f"sess-{self._session_counter}"
+            self.stdout.push_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "sessionId": sid,
+                        "models": {"currentModelId": "gemini-4-hydrogen-medium"},
+                    },
+                }
+            )
+        elif method == "session/load":
+            self.stdout.push_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {"models": {"currentModelId": "gemini-4-hydrogen-medium"}},
+                }
+            )
+        elif method in {"session/set_mode", "session/set_model"}:
+            self.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "session/prompt":
+            asyncio.create_task(self._finish_prompt(req_id, params["sessionId"]))
+
+    async def _finish_prompt(self, req_id: int, sid: str) -> None:
+        if self.prompt_delay > 0:
+            await asyncio.sleep(self.prompt_delay)
+        if self.error_on_prompt:
+            self.stdout.push_json(
+                {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "boom"}}
+            )
+            return
+        self.stdout.push_json(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "Hello "},
+                    },
+                },
+            }
+        )
+        self.stdout.push_json(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "world!"},
+                    },
+                },
+            }
+        )
+        self.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+
+    def terminate(self) -> None:
+        self.returncode = 0
+        self.stdout.push_eof()
 
     def kill(self) -> None:
         self.returncode = -9
+        self.stdout.push_eof()
+
+    async def wait(self) -> int:
+        return self.returncode or 0
 
 
-def _ndjson(events: list[dict]) -> list[bytes]:
-    return [(json.dumps(event) + "\n").encode("utf-8") for event in events]
+async def test_reuses_persistent_acp_process_and_streams_chunks(monkeypatch, tmp_path: Path):
+    spawn_calls: list[tuple[Any, ...]] = []
+    proc = _FakeAcpProc()
 
-
-async def test_parses_stream_json_and_returns_conversation_id(monkeypatch, tmp_path: Path):
-    calls: list[tuple[tuple[str, ...], dict]] = []
-
-    async def fake_exec(*cmd, **kwargs):
-        calls.append((cmd, kwargs))
-        if "--conversation" in cmd:
-            return _FakeProcess(
-                _ndjson(
-                    [
-                        {"event": "init", "conversation_id": "conv-existing"},
-                        {
-                            "event": "step_update",
-                            "step_update": {
-                                "conversation_id": "conv-existing",
-                                "step_type": "agent_response",
-                                "text_delta": "Resumed",
-                            },
-                        },
-                        {
-                            "event": "result",
-                            "result": {
-                                "conversation_id": "conv-existing",
-                                "status": "SUCCESS",
-                                "response": "Resumed response",
-                            },
-                        },
-                    ]
-                )
-            )
-        return _FakeProcess(
-            _ndjson(
-                [
-                    {"event": "init", "conversation_id": "conv-new-123"},
-                    {
-                        "event": "step_update",
-                        "step_update": {
-                            "conversation_id": "conv-new-123",
-                            "step_type": "tool_call",
-                            "text_delta": "ignored",
-                        },
-                    },
-                    {
-                        "event": "step_update",
-                        "step_update": {
-                            "conversation_id": "conv-new-123",
-                            "step_type": "agent_response",
-                            "text_delta": "Hello",
-                        },
-                    },
-                    {
-                        "event": "step_update",
-                        "step_update": {
-                            "conversation_id": "conv-new-123",
-                            "step_type": "agent_response",
-                            "text_delta": "",
-                        },
-                    },
-                    {
-                        "event": "step_update",
-                        "step_update": {
-                            "conversation_id": "conv-new-123",
-                            "step_type": "agent_response",
-                            "text_delta": " world",
-                        },
-                    },
-                    {
-                        "event": "result",
-                        "result": {
-                            "conversation_id": "conv-new-123",
-                            "status": "SUCCESS",
-                            "response": "Hello world!",
-                        },
-                    },
-                ]
-            )
-        )
+    async def fake_exec(*args, **kwargs):
+        spawn_calls.append(args)
+        return proc
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
     runner = AgyRunner(workspace_dir=tmp_path)
-    streamed: list[str] = []
+    chunks: list[str] = []
 
     async def on_text(text: str) -> None:
-        streamed.append(text)
+        chunks.append(text)
 
-    first = await runner.run_turn("say hello", on_text=on_text)
+    res1 = await runner.run_turn("hi", on_text=on_text)
+    res2 = await runner.run_turn("follow up", conversation_id=res1.conversation_id)
+    await runner.stop()
 
-    assert first == AgyResult(
-        conversation_id="conv-new-123",
-        text="Hello world!",
-        status="SUCCESS",
-        error=None,
-    )
-    assert streamed == ["Hello", "Hello world"]
+    assert len(spawn_calls) == 1
+    assert spawn_calls[0][:4] == ("agy", "acp", "--stdio", "--dangerously-skip-permissions")
+    assert res1.status == "SUCCESS"
+    assert res1.conversation_id == "sess-1"
+    assert res1.text == "Hello world!"
+    assert chunks == ["Hello ", "Hello world!"]
+    assert res2.conversation_id == "sess-1"
+    methods = [r["method"] for r in proc.requests]
+    assert methods.count("initialize") == 1
+    assert methods.count("session/new") == 1
+    assert methods.count("session/load") == 0
+    assert methods.count("session/prompt") == 2
 
-    cmd1, kwargs1 = calls[0]
-    assert cmd1[0] == "agy"
-    assert cmd1[1] == "-p"
-    assert cmd1[2].startswith("say hello")
-    assert cmd1[3:] == ("--output-format", "stream-json", "--mode", "auto")
-    assert kwargs1["cwd"] == tmp_path
-    assert kwargs1["limit"] >= 1024 * 1024
 
-    second = await runner.run_turn("follow up", conversation_id="conv-existing")
-    assert second == AgyResult(
-        conversation_id="conv-existing",
-        text="Resumed response",
-        status="SUCCESS",
-        error=None,
-    )
-    cmd2, _ = calls[1]
-    assert cmd2[-2:] == ("--conversation", "conv-existing")
+async def test_loads_unloaded_session_and_appends_guardrail(monkeypatch, tmp_path: Path):
+    proc = _FakeAcpProc()
+
+    async def fake_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    runner = AgyRunner(workspace_dir=tmp_path)
+    res = await runner.run_turn("check files", conversation_id="existing-conv")
+    await runner.stop()
+
+    assert res.status == "SUCCESS"
+    assert res.conversation_id == "existing-conv"
+    methods = [r["method"] for r in proc.requests]
+    assert "session/load" in methods
+    prompt_req = next(r for r in proc.requests if r["method"] == "session/prompt")
+    prompt_text = prompt_req["params"]["prompt"][0]["text"]
+    assert "sudo" in prompt_text
+    assert "pacman" in prompt_text
+    assert "systemctl" in prompt_text
 
 
 async def test_serializes_same_conversation_concurrent_turns(monkeypatch, tmp_path: Path):
-    active_by_conv: dict[str, int] = {}
-    max_active_by_conv: dict[str, int] = {}
-    events: list[str] = []
+    proc = _FakeAcpProc(prompt_delay=0.05)
 
-    class _TrackedProcess(_FakeProcess):
-        def __init__(self, conv_id: str, label: str) -> None:
-            self._conv_id = conv_id
-            self._label = label
-            super().__init__(
-                _ndjson(
-                    [
-                        {"event": "init", "conversation_id": conv_id},
-                        {
-                            "event": "result",
-                            "result": {
-                                "conversation_id": conv_id,
-                                "status": "SUCCESS",
-                                "response": label,
-                            },
-                        },
-                    ]
-                ),
-                line_delay=0.02,
-            )
-
-        async def wait(self) -> int:
-            active_by_conv[self._conv_id] -= 1
-            events.append(f"end:{self._label}")
-            return await super().wait()
-
-    async def fake_exec(*cmd, **kwargs):
-        conv_idx = cmd.index("--conversation") + 1
-        conv_id = cmd[conv_idx]
-        prompt = cmd[2]
-        label = prompt.splitlines()[0]
-        active_by_conv[conv_id] = active_by_conv.get(conv_id, 0) + 1
-        max_active_by_conv[conv_id] = max(
-            max_active_by_conv.get(conv_id, 0),
-            active_by_conv[conv_id],
-        )
-        events.append(f"start:{label}")
-        return _TrackedProcess(conv_id, label)
+    async def fake_exec(*args, **kwargs):
+        return proc
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
     runner = AgyRunner(workspace_dir=tmp_path)
-    res1, res2 = await asyncio.gather(
-        runner.run_turn("first", conversation_id="conv-1"),
-        runner.run_turn("second", conversation_id="conv-1"),
+    active = 0
+    max_active = 0
+    orig_exec_turn = runner._execute_turn
+
+    async def tracked_exec(prompt, cid, on_text):
+        nonlocal active, max_active
+        active += 1
+        max_active = max(max_active, active)
+        try:
+            return await orig_exec_turn(prompt, cid, on_text)
+        finally:
+            active -= 1
+
+    monkeypatch.setattr(runner, "_execute_turn", tracked_exec)
+
+    r1, r2 = await asyncio.gather(
+        runner.run_turn("one", conversation_id="same-conv"),
+        runner.run_turn("two", conversation_id="same-conv"),
     )
+    await runner.stop()
 
-    assert max_active_by_conv["conv-1"] == 1
-    assert events == ["start:first", "end:first", "start:second", "end:second"]
-    assert res1.text == "first"
-    assert res2.text == "second"
+    assert max_active == 1
+    assert r1.status == "SUCCESS"
+    assert r2.status == "SUCCESS"
 
 
-async def test_appends_non_sysadmin_guardrail(monkeypatch, tmp_path: Path):
-    captured_prompts: list[str] = []
+async def test_handles_error_rpc_response(monkeypatch, tmp_path: Path):
+    proc = _FakeAcpProc(error_on_prompt=True)
 
-    async def fake_exec(*cmd, **kwargs):
-        captured_prompts.append(cmd[2])
-        return _FakeProcess(
-            _ndjson(
-                [
-                    {
-                        "event": "result",
-                        "result": {
-                            "conversation_id": "conv-guard",
-                            "status": "SUCCESS",
-                            "response": "ok",
-                        },
-                    }
-                ]
-            )
-        )
+    async def fake_exec(*args, **kwargs):
+        return proc
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
     runner = AgyRunner(workspace_dir=tmp_path)
-    await runner.run_turn("summarize readme")
+    res = await runner.run_turn("fail")
+    await runner.stop()
 
-    assert len(captured_prompts) == 1
-    prompt_arg = captured_prompts[0]
-    assert "summarize readme" in prompt_arg
-    lowered = prompt_arg.lower()
-    assert "sudo" in lowered
-    assert "pacman" in lowered
-    assert "systemctl" in lowered
-    assert "/etc" in lowered
-
-
-async def test_handles_error_result_event(monkeypatch, tmp_path: Path):
-    async def fake_exec(*cmd, **kwargs):
-        return _FakeProcess(
-            _ndjson(
-                [
-                    {"event": "init", "conversation_id": "conv-err"},
-                    {
-                        "event": "step_update",
-                        "step_update": {
-                            "conversation_id": "conv-err",
-                            "step_type": "agent_response",
-                            "text_delta": "partial",
-                        },
-                    },
-                    {
-                        "event": "result",
-                        "result": {
-                            "conversation_id": "conv-err",
-                            "status": "ERROR",
-                            "response": "",
-                            "error": "rate limit exceeded",
-                        },
-                    },
-                ]
-            ),
-            returncode=1,
-        )
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
-
-    runner = AgyRunner(workspace_dir=tmp_path)
-    result = await runner.run_turn("do work", conversation_id="conv-err")
-
-    assert result == AgyResult(
-        conversation_id="conv-err",
-        text="partial",
-        status="ERROR",
-        error="rate limit exceeded",
-    )
+    assert res.status == "ERROR"
+    assert res.error == "boom"

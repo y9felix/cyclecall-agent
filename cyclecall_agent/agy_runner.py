@@ -7,6 +7,8 @@ from typing import Any
 
 
 _STDOUT_LIMIT = 4 * 1024 * 1024
+_DEFAULT_MODEL_ID = "gemini-4-hydrogen-medium"
+_DEFAULT_MODE_ID = "auto"
 
 _NON_SYSADMIN_GUARDRAIL = (
     "System boundary: Do NOT perform sysadmin actions. "
@@ -30,18 +32,186 @@ def _build_full_prompt(prompt: str) -> str:
     return f"{stripped}\n\n{_NON_SYSADMIN_GUARDRAIL}"
 
 
-def _extract_conversation_id(payload: dict[str, Any], current: str | None) -> str | None:
-    cid = payload.get("conversation_id")
-    if isinstance(cid, str) and cid:
-        return cid
-    return current
-
-
 class AgyRunner:
     def __init__(self, workspace_dir: Path, agy_bin: str = "agy") -> None:
         self.workspace_dir = workspace_dir
         self.agy_bin = agy_bin
         self._locks: dict[str, asyncio.Lock] = {}
+        self._start_lock = asyncio.Lock()
+        self._write_lock = asyncio.Lock()
+        self._proc: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[bytes] | None = None
+        self._next_id = 1
+        self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
+        self._session_queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self._loaded_sessions: set[str] = set()
+        self._default_model_id = _DEFAULT_MODEL_ID
+
+    async def start(self) -> None:
+        async with self._start_lock:
+            if self._proc is not None and self._proc.returncode is None:
+                return
+            await self._spawn_and_initialize()
+
+    async def stop(self) -> None:
+        async with self._start_lock:
+            await self._terminate_process()
+
+    async def _spawn_and_initialize(self) -> None:
+        await self._terminate_process()
+        proc = await asyncio.create_subprocess_exec(
+            self.agy_bin,
+            "acp",
+            "--stdio",
+            "--dangerously-skip-permissions",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=self.workspace_dir,
+            limit=_STDOUT_LIMIT,
+        )
+        self._proc = proc
+        self._loaded_sessions.clear()
+        self._reader_task = asyncio.create_task(self._read_loop(proc))
+        if proc.stderr is not None:
+            self._stderr_task = asyncio.create_task(proc.stderr.read())
+        await self._rpc(
+            "initialize",
+            {"protocolVersion": 1, "clientCapabilities": {}},
+        )
+
+    async def _terminate_process(self) -> None:
+        proc = self._proc
+        self._proc = None
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(RuntimeError("acp process stopped"))
+        self._pending.clear()
+        self._loaded_sessions.clear()
+
+        if proc is not None and proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                proc.kill()
+                await proc.wait()
+
+        for task in (self._reader_task, self._stderr_task):
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+        self._reader_task = None
+        self._stderr_task = None
+
+    async def _read_loop(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stdout is not None
+        while True:
+            raw_line = await proc.stdout.readline()
+            if not raw_line:
+                break
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line:
+                continue
+            try:
+                msg = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(msg, dict):
+                continue
+
+            req_id = msg.get("id")
+            if isinstance(req_id, int) and req_id in self._pending:
+                fut = self._pending.pop(req_id)
+                if not fut.done():
+                    fut.set_result(msg)
+                continue
+
+            if msg.get("method") == "session/update":
+                params = msg.get("params")
+                if isinstance(params, dict):
+                    sid = params.get("sessionId")
+                    update = params.get("update")
+                    if isinstance(sid, str) and isinstance(update, dict):
+                        queue = self._session_queues.get(sid)
+                        if queue is not None:
+                            await queue.put(update)
+
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_exception(RuntimeError("acp process exited unexpectedly"))
+        self._pending.clear()
+
+    async def _rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.returncode is not None:
+            raise RuntimeError("acp process is not running")
+
+        req_id = self._next_id
+        self._next_id += 1
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._pending[req_id] = fut
+
+        payload = json.dumps(
+            {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+        )
+        async with self._write_lock:
+            proc.stdin.write((payload + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+
+        resp = await fut
+        if "error" in resp and resp["error"] is not None:
+            err = resp["error"]
+            msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+            raise RuntimeError(msg)
+        result = resp.get("result")
+        return result if isinstance(result, dict) else {}
+
+    async def _ensure_session(self, conversation_id: str | None) -> str:
+        await self.start()
+        if conversation_id is not None and conversation_id in self._loaded_sessions:
+            return conversation_id
+
+        if conversation_id is not None:
+            try:
+                load_res = await self._rpc(
+                    "session/load",
+                    {
+                        "sessionId": conversation_id,
+                        "cwd": str(self.workspace_dir),
+                        "mcpServers": [],
+                    },
+                )
+                sid = conversation_id
+                models = load_res.get("models")
+            except RuntimeError:
+                new_res = await self._rpc(
+                    "session/new",
+                    {"cwd": str(self.workspace_dir), "mcpServers": []},
+                )
+                sid = str(new_res["sessionId"])
+                models = new_res.get("models")
+        else:
+            new_res = await self._rpc(
+                "session/new",
+                {"cwd": str(self.workspace_dir), "mcpServers": []},
+            )
+            sid = str(new_res["sessionId"])
+            models = new_res.get("models")
+
+        model_id = self._default_model_id
+        if isinstance(models, dict) and isinstance(models.get("currentModelId"), str):
+            model_id = models["currentModelId"]
+
+        await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
+        await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
+        self._loaded_sessions.add(sid)
+        return sid
 
     async def run_turn(
         self,
@@ -55,128 +225,71 @@ class AgyRunner:
                 return await self._execute_turn(prompt, conversation_id, on_text)
         return await self._execute_turn(prompt, None, on_text)
 
-    def _build_command(self, prompt: str, conversation_id: str | None) -> list[str]:
-        cmd = [
-            self.agy_bin,
-            "-p",
-            _build_full_prompt(prompt),
-            "--output-format",
-            "stream-json",
-            "--mode",
-            "auto",
-        ]
-        if conversation_id is not None:
-            cmd.extend(["--conversation", conversation_id])
-        return cmd
-
     async def _execute_turn(
         self,
         prompt: str,
         conversation_id: str | None,
         on_text: Callable[[str], Awaitable[None]] | None,
     ) -> AgyResult:
-        cmd = self._build_command(prompt, conversation_id)
-        proc = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            cwd=self.workspace_dir,
-            limit=_STDOUT_LIMIT,
-        )
-
-        stderr_task = asyncio.create_task(proc.stderr.read()) if proc.stderr is not None else None
-        resolved_conversation_id = conversation_id
-        text_parts: list[str] = []
-        accumulated_text = ""
-        result_status: str | None = None
-        result_response: str | None = None
-        result_error: str | None = None
-
         try:
-            if proc.stdout is not None:
-                while True:
-                    raw_line = await proc.stdout.readline()
-                    if not raw_line:
-                        break
-                    line = raw_line.decode("utf-8", errors="replace").strip()
-                    if not line:
-                        continue
-                    try:
-                        payload = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(payload, dict):
-                        continue
-
-                    event_type = payload.get("event")
-                    if event_type == "init":
-                        resolved_conversation_id = _extract_conversation_id(
-                            payload,
-                            resolved_conversation_id,
-                        )
-                    elif event_type == "step_update":
-                        step = payload.get("step_update")
-                        if not isinstance(step, dict):
-                            continue
-                        resolved_conversation_id = _extract_conversation_id(
-                            step,
-                            resolved_conversation_id,
-                        )
-                        if step.get("step_type") == "agent_response":
-                            delta = step.get("text_delta")
-                            if isinstance(delta, str) and delta:
-                                text_parts.append(delta)
-                                accumulated_text = "".join(text_parts)
-                                if on_text is not None:
-                                    await on_text(accumulated_text)
-                    elif event_type == "result":
-                        result_obj = payload.get("result")
-                        if not isinstance(result_obj, dict):
-                            continue
-                        resolved_conversation_id = _extract_conversation_id(
-                            result_obj,
-                            resolved_conversation_id,
-                        )
-                        status_val = result_obj.get("status")
-                        if isinstance(status_val, str) and status_val:
-                            result_status = status_val
-                        response_val = result_obj.get("response")
-                        if isinstance(response_val, str):
-                            result_response = response_val
-                        error_val = result_obj.get("error")
-                        if isinstance(error_val, str) and error_val:
-                            result_error = error_val
-
-            returncode = await proc.wait()
-            stderr_bytes = await stderr_task if stderr_task is not None else b""
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                await proc.wait()
-            if stderr_task is not None and not stderr_task.done():
-                stderr_task.cancel()
-                try:
-                    await stderr_task
-                except asyncio.CancelledError:
-                    pass
-
-        stderr_text = stderr_bytes.decode("utf-8", errors="replace").strip()
-        final_status = result_status or ("SUCCESS" if returncode == 0 else "ERROR")
-
-        if final_status == "SUCCESS":
-            final_text = result_response if result_response else accumulated_text
-            final_error = None
-        else:
-            final_text = accumulated_text or (result_response or "")
-            final_error = (
-                result_error
-                or stderr_text
-                or (f"agy exited with code {returncode}" if returncode else "agy reported ERROR")
+            sid = await self._ensure_session(conversation_id)
+        except Exception as exc:
+            return AgyResult(
+                conversation_id=conversation_id,
+                text="",
+                status="ERROR",
+                error=str(exc),
             )
 
-        return AgyResult(
-            conversation_id=resolved_conversation_id,
-            text=final_text,
-            status=final_status,
-            error=final_error,
-        )
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._session_queues[sid] = queue
+        text_parts: list[str] = []
+        accumulated_text = ""
+        stop_consumer = asyncio.Event()
+
+        async def consume_updates() -> None:
+            nonlocal accumulated_text
+            while not stop_consumer.is_set() or not queue.empty():
+                try:
+                    update = await asyncio.wait_for(queue.get(), timeout=0.05)
+                except asyncio.TimeoutError:
+                    continue
+                if update.get("sessionUpdate") != "agent_message_chunk":
+                    continue
+                content = update.get("content")
+                if not isinstance(content, dict):
+                    continue
+                delta = content.get("text")
+                if isinstance(delta, str) and delta:
+                    text_parts.append(delta)
+                    accumulated_text = "".join(text_parts)
+                    if on_text is not None:
+                        await on_text(accumulated_text)
+
+        consumer_task = asyncio.create_task(consume_updates())
+        try:
+            await self._rpc(
+                "session/prompt",
+                {
+                    "sessionId": sid,
+                    "prompt": [{"type": "text", "text": _build_full_prompt(prompt)}],
+                },
+            )
+            stop_consumer.set()
+            await consumer_task
+            return AgyResult(
+                conversation_id=sid,
+                text=accumulated_text,
+                status="SUCCESS",
+            )
+        except Exception as exc:
+            stop_consumer.set()
+            await consumer_task
+            return AgyResult(
+                conversation_id=sid,
+                text=accumulated_text,
+                status="ERROR",
+                error=str(exc),
+            )
+        finally:
+            self._session_queues.pop(sid, None)

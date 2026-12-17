@@ -259,6 +259,7 @@ async def run_daemon(config: Config) -> None:
     client.add_handler(MessageHandler(daemon.handle_message))
     bridge = MtprotoBridge(client=client, socket_path=config.socket_path)
 
+    await runner.start()
     await client.start()
     try:
         await bridge.start()
@@ -266,6 +267,7 @@ async def run_daemon(config: Config) -> None:
     finally:
         await bridge.stop()
         await client.stop()
+        await runner.stop()
 
 
 def main() -> None:
