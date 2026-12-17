@@ -7,6 +7,7 @@ from typing import Any
 
 
 _STDOUT_LIMIT = 4 * 1024 * 1024
+_PREFERRED_MODEL_ID = "gemini-4-hydrogen-low"
 _DEFAULT_MODE_ID = "auto"
 
 _NON_SYSADMIN_GUARDRAIL = (
@@ -204,15 +205,18 @@ class AgyRunner:
 
         model_id: str | None = None
         if isinstance(models, dict):
-            current = models.get("currentModelId")
-            if isinstance(current, str) and current:
-                model_id = current
-            else:
-                avail = models.get("availableModels")
-                if isinstance(avail, list) and avail and isinstance(avail[0], dict):
-                    first_id = avail[0].get("modelId")
-                    if isinstance(first_id, str) and first_id:
-                        model_id = first_id
+            avail = models.get("availableModels")
+            avail_ids = [
+                item.get("modelId")
+                for item in avail
+                if isinstance(item, dict) and isinstance(item.get("modelId"), str)
+            ] if isinstance(avail, list) else []
+            if _PREFERRED_MODEL_ID in avail_ids:
+                model_id = _PREFERRED_MODEL_ID
+            elif isinstance(models.get("currentModelId"), str) and models["currentModelId"]:
+                model_id = models["currentModelId"]
+            elif avail_ids:
+                model_id = avail_ids[0]
 
         await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
         if model_id is not None:
