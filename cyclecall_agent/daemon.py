@@ -5,8 +5,11 @@ from typing import Any
 from uuid import uuid4
 
 from pyrogram import Client, idle
+from pyrogram.enums import MessageEntityType, ParseMode
 from pyrogram.errors import FloodWait, MessageNotModified
 from pyrogram.handlers import MessageHandler
+from pyrogram.parser import Parser
+from pyrogram.types import MessageEntity
 
 from cyclecall_agent.agy_runner import AgyRunner
 from cyclecall_agent.config import Config, load_config
@@ -86,17 +89,92 @@ def _format_final_text(status: str, text: str, error: str | None) -> str:
     return f"Error: {detail}"
 
 
-def _maybe_collapse_quote(text: str, max_lines: int = 15, limit: int = 4096) -> str:
+async def _prepare_final_message(
+    client: Any,
+    text: str,
+    max_lines: int = 15,
+    limit: int = 4096,
+) -> tuple[str, dict[str, Any]]:
     if text.startswith("**>") or text.startswith(">"):
-        return text
-    lines = text.splitlines()
-    if len(lines) <= max_lines:
-        return text
-    quoted_lines = [f">{line}" for line in lines]
-    collapsed = "**" + "\n".join(quoted_lines) + "||"
-    if len(collapsed) <= limit:
-        return collapsed
-    return text
+        return text, {}
+    try:
+        parsed = await Parser(client).parse(text, ParseMode.MARKDOWN)
+    except Exception:
+        return text, {}
+
+    plain_text = parsed.get("message", text)
+    if len(plain_text.splitlines()) <= max_lines or len(plain_text) > limit:
+        return text, {}
+
+    raw_entities = parsed.get("entities") or []
+    entities: list[MessageEntity] = []
+    has_blockquote = False
+    for ent in raw_entities:
+        ent_type = getattr(ent, "type", None)
+        if isinstance(ent, MessageEntity):
+            if ent_type == MessageEntityType.PRE:
+                entities.append(
+                    MessageEntity(
+                        type=MessageEntityType.CODE,
+                        offset=ent.offset,
+                        length=ent.length,
+                    )
+                )
+            else:
+                if ent_type == MessageEntityType.BLOCKQUOTE:
+                    has_blockquote = True
+                entities.append(ent)
+            continue
+
+        cls_name = type(ent).__name__
+        if cls_name == "MessageEntityPre":
+            entities.append(
+                MessageEntity(
+                    type=MessageEntityType.CODE,
+                    offset=ent.offset,
+                    length=ent.length,
+                )
+            )
+        else:
+            mapped_type = _raw_entity_to_type(cls_name)
+            if mapped_type is not None:
+                if mapped_type == MessageEntityType.BLOCKQUOTE:
+                    has_blockquote = True
+                entities.append(
+                    MessageEntity(
+                        type=mapped_type,
+                        offset=ent.offset,
+                        length=ent.length,
+                        expandable=getattr(ent, "collapsed", None),
+                        url=getattr(ent, "url", None),
+                    )
+                )
+
+    if not has_blockquote and plain_text:
+        entities.append(
+            MessageEntity(
+                type=MessageEntityType.BLOCKQUOTE,
+                offset=0,
+                length=len(plain_text),
+                expandable=True,
+            )
+        )
+
+    return plain_text, {"parse_mode": ParseMode.DISABLED, "entities": entities}
+
+
+def _raw_entity_to_type(cls_name: str) -> MessageEntityType | None:
+    mapping = {
+        "MessageEntityBold": MessageEntityType.BOLD,
+        "MessageEntityItalic": MessageEntityType.ITALIC,
+        "MessageEntityCode": MessageEntityType.CODE,
+        "MessageEntityStrike": MessageEntityType.STRIKETHROUGH,
+        "MessageEntityUnderline": MessageEntityType.UNDERLINE,
+        "MessageEntitySpoiler": MessageEntityType.SPOILER,
+        "MessageEntityTextUrl": MessageEntityType.TEXT_LINK,
+        "MessageEntityBlockquote": MessageEntityType.BLOCKQUOTE,
+    }
+    return mapping.get(cls_name)
 
 
 async def _call_with_floodwait(coro_factory: Any) -> Any:
@@ -212,6 +290,7 @@ class CyclecallDaemon:
                     last_edit_at = loop.time()
                     last_sent_text = preview
 
+        edit_kwargs: dict[str, Any] = {}
         try:
             result = await self.runner.run_turn(
                 prompt=full_prompt,
@@ -223,19 +302,22 @@ class CyclecallDaemon:
             final_text = f"Error: {exc}"
             result = None
         else:
-            final_text = _maybe_collapse_quote(
-                _format_final_text(result.status, result.text, result.error)
-            )
+            raw_final = _format_final_text(result.status, result.text, result.error)
+            if result.status == "SUCCESS":
+                final_text, edit_kwargs = await _prepare_final_message(client, raw_final)
+            else:
+                final_text = raw_final
 
         chunks = split_telegram_text(final_text, limit=4096)
 
-        if chunks[0] != last_sent_text:
+        if chunks[0] != last_sent_text or edit_kwargs:
             try:
                 await _call_with_floodwait(
                     lambda: client.edit_message_text(
                         chat_id=triggered.chat_id,
                         message_id=placeholder.id,
                         text=chunks[0],
+                        **edit_kwargs,
                     )
                 )
             except MessageNotModified:
