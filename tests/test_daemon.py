@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 
-from pyrogram.enums import MessageEntityType, ParseMode
+from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
 from pyrogram.errors import FloodWait, MessageNotModified
 
 from cyclecall_agent.agy_runner import AgyResult
@@ -64,9 +64,14 @@ class _FakeClient:
         self.sent: list[dict] = []
         self.edited: list[dict] = []
         self.reactions: list[dict] = []
+        self.actions: list[dict] = []
         self.downloads: list[dict] = []
         self._next_id = 500
         self._send_side_effects = list(send_side_effects or [])
+
+    async def send_chat_action(self, chat_id: int, action: ChatAction) -> bool:
+        self.actions.append({"chat_id": chat_id, "action": action})
+        return True
 
     async def send_reaction(self, chat_id: int, message_id: int, emoji: str) -> None:
         self.reactions.append({"chat_id": chat_id, "message_id": message_id, "emoji": emoji})
@@ -297,6 +302,28 @@ async def test_sends_error_when_run_turn_raises(tmp_path: Path):
     assert store.get_chat_conversation_id(1001) is None
 
 
+async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _SlowRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            await asyncio.sleep(0.05)
+            return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SlowRunner())
+    daemon._action_interval = 0.015
+
+    await daemon.handle_message(client, _make_message(message_id=70, chat_id=1001, text="раб play"))
+    count_after = len(client.actions)
+    await asyncio.sleep(0.04)
+
+    assert count_after >= 2
+    assert len(client.actions) == count_after
+    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
+
+
 async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
     short = "\n".join(f"line {i}" for i in range(10))
     text_short, kwargs_short = await _prepare_final_message(None, short)
@@ -349,6 +376,28 @@ async def test_persists_conversation_across_rab_calls_and_resets_on_clear(tmp_pa
     assert client.sent[-1]["text"] == "Cleared"
     assert client.sent[-1]["message_thread_id"] == 2
     assert store.get_chat_conversation_id(1001) is None
+
+
+async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _SlowRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            await asyncio.sleep(0.05)
+            return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SlowRunner())
+    daemon._action_interval = 0.015
+
+    await daemon.handle_message(client, _make_message(message_id=70, chat_id=1001, text="раб play"))
+    count_after = len(client.actions)
+    await asyncio.sleep(0.04)
+
+    assert count_after >= 2
+    assert len(client.actions) == count_after
+    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
     assert len(client.reactions) == 2
 
     replied_old = SimpleNamespace(
@@ -408,3 +457,25 @@ async def test_clear_does_not_get_overwritten_by_inflight_turn(tmp_path: Path):
     await asyncio.gather(turn_task, clear_task)
 
     assert store.get_chat_conversation_id(1001) is None
+
+
+async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _SlowRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            await asyncio.sleep(0.05)
+            return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SlowRunner())
+    daemon._action_interval = 0.015
+
+    await daemon.handle_message(client, _make_message(message_id=70, chat_id=1001, text="раб play"))
+    count_after = len(client.actions)
+    await asyncio.sleep(0.04)
+
+    assert count_after >= 2
+    assert len(client.actions) == count_after
+    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)

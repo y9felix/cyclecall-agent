@@ -5,7 +5,7 @@ from typing import Any
 from uuid import uuid4
 
 from pyrogram import Client, idle
-from pyrogram.enums import MessageEntityType, ParseMode
+from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
 from pyrogram.errors import FloodWait, MessageNotModified
 from pyrogram.handlers import MessageHandler
 from pyrogram.parser import Parser
@@ -203,6 +203,7 @@ class CyclecallDaemon:
         self.store = store
         self.runner = runner
         self._edit_interval = 1.5
+        self._action_interval = 4.0
         self._chat_locks: dict[int, asyncio.Lock] = {}
 
     async def _download_reply_media(self, client: Any, message: Any, triggered: TriggeredMessage) -> str | None:
@@ -273,37 +274,54 @@ class CyclecallDaemon:
         except Exception as exc:
             logger.warning("send_reaction failed: %s", exc)
 
+        action_task = asyncio.create_task(self._playing_loop(client, triggered.chat_id))
         extra_kwargs: dict[str, Any] = {}
         try:
-            result = await self.runner.run_turn(
-                prompt=full_prompt,
-                conversation_id=conversation_id,
-            )
-        except Exception as exc:
-            logger.exception("run_turn failed")
-            final_text = f"Error: {exc}"
-            result = None
-        else:
-            raw_final = _format_final_text(result.status, result.text, result.error)
-            if result.status == "SUCCESS":
-                final_text, extra_kwargs = await _prepare_final_message(client, raw_final)
-            else:
-                final_text = raw_final
-
-        chunks = split_telegram_text(final_text, limit=4096)
-
-        for idx, chunk in enumerate(chunks):
-            chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
-            await _call_with_floodwait(
-                lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
-                    chat_id=triggered.chat_id,
-                    text=text_chunk,
-                    **kw,
+            try:
+                result = await self.runner.run_turn(
+                    prompt=full_prompt,
+                    conversation_id=conversation_id,
                 )
-            )
+            except Exception as exc:
+                logger.exception("run_turn failed")
+                final_text = f"Error: {exc}"
+                result = None
+            else:
+                raw_final = _format_final_text(result.status, result.text, result.error)
+                if result.status == "SUCCESS":
+                    final_text, extra_kwargs = await _prepare_final_message(client, raw_final)
+                else:
+                    final_text = raw_final
 
-        if result is not None and result.conversation_id:
-            self.store.save_chat_conversation_id(triggered.chat_id, result.conversation_id)
+            chunks = split_telegram_text(final_text, limit=4096)
+
+            for idx, chunk in enumerate(chunks):
+                chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
+                await _call_with_floodwait(
+                    lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
+                        chat_id=triggered.chat_id,
+                        text=text_chunk,
+                        **kw,
+                    )
+                )
+
+            if result is not None and result.conversation_id:
+                self.store.save_chat_conversation_id(triggered.chat_id, result.conversation_id)
+        finally:
+            action_task.cancel()
+            try:
+                await action_task
+            except asyncio.CancelledError:
+                pass
+
+    async def _playing_loop(self, client: Any, chat_id: int) -> None:
+        while True:
+            try:
+                await client.send_chat_action(chat_id=chat_id, action=ChatAction.PLAYING)
+            except Exception as exc:
+                logger.warning("send_chat_action failed: %s", exc)
+                return
+            await asyncio.sleep(self._action_interval)
 
 
 async def run_daemon(config: Config) -> None:
