@@ -45,6 +45,7 @@ class TriggeredMessage:
     is_reply_to_self: bool
     reply_to_message_id: int | None
     reply_context: ReplyContext | None
+    is_clear: bool = False
 
 
 def _extract_file_name(message: Any) -> str | None:
@@ -97,9 +98,20 @@ def parse_trigger(
         return None
 
     raw_text = (getattr(message, "text", None) or getattr(message, "caption", None) or "").strip()
-    match = _TRIGGER_RE.match(raw_text)
-
     thread_id = getattr(message, "message_thread_id", None)
+    if raw_text == "/clear":
+        return TriggeredMessage(
+            chat_id=chat.id,
+            message_id=message.id,
+            thread_id=thread_id,
+            prompt="",
+            is_reply_to_self=False,
+            reply_to_message_id=None,
+            reply_context=None,
+            is_clear=True,
+        )
+
+    match = _TRIGGER_RE.match(raw_text)
     reply_to_message_id = getattr(message, "reply_to_message_id", None)
     reply_msg = getattr(message, "reply_to_message", None)
     if reply_to_message_id is None and reply_msg is not None:

@@ -13,6 +13,7 @@ def _msg(
     message_thread_id: int | None = None,
     reply_to_message=None,
     reply_to_message_id: int | None = None,
+    outgoing: bool = False,
 ):
     return SimpleNamespace(
         id=message_id,
@@ -23,6 +24,7 @@ def _msg(
         message_thread_id=message_thread_id,
         reply_to_message=reply_to_message,
         reply_to_message_id=reply_to_message_id,
+        outgoing=outgoing,
     )
 
 
@@ -297,3 +299,27 @@ def test_matches_russian_yo_in_topic_prefix():
     triggered = parse_trigger(_msg(message_id=300, from_user=allowed, text="ёж раб привет"))
     assert triggered is not None
     assert triggered.prompt == "Use skill/topic 'ёж': привет"
+
+
+def test_parses_clear_command_from_allowed_user_only():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+    other = SimpleNamespace(id=999999, username="stranger")
+
+    clear_msg = _msg(message_id=310, chat_id=-100123, from_user=allowed, text="  /clear  ", message_thread_id=55)
+    triggered = parse_trigger(clear_msg)
+    assert triggered is not None
+    assert triggered.is_clear is True
+    assert triggered.chat_id == -100123
+    assert triggered.message_id == 310
+    assert triggered.thread_id == 55
+    assert triggered.prompt == ""
+
+    assert parse_trigger(_msg(message_id=311, from_user=other, text="/clear")) is None
+    assert parse_trigger(_msg(message_id=312, from_user=allowed, text="/clear", outgoing=True)) is None
+
+    prefixed = parse_trigger(_msg(message_id=313, from_user=allowed, text="раб /clear"))
+    assert prefixed is not None
+    assert prefixed.is_clear is False
+    assert prefixed.prompt == "/clear"
+
+    assert parse_trigger(_msg(message_id=314, from_user=allowed, text="/clear extra")) is None
