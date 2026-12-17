@@ -379,3 +379,32 @@ async def test_clear_on_empty_chat_replies_cleared(tmp_path: Path):
 
     assert client.sent[-1]["text"] == "Cleared"
     assert client.reactions == []
+
+
+async def test_clear_does_not_get_overwritten_by_inflight_turn(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+    turn_started = asyncio.Event()
+    release_turn = asyncio.Event()
+
+    class _SlowRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            turn_started.set()
+            await release_turn.wait()
+            return AgyResult(conversation_id="conv-stale", text="done", status="SUCCESS")
+
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SlowRunner())
+    turn_task = asyncio.create_task(
+        daemon.handle_message(client, _make_message(message_id=60, chat_id=1001, text="раб slow"))
+    )
+    await turn_started.wait()
+
+    clear_task = asyncio.create_task(
+        daemon.handle_message(client, _make_message(message_id=61, chat_id=1001, text="/clear"))
+    )
+    await asyncio.sleep(0)
+    release_turn.set()
+    await asyncio.gather(turn_task, clear_task)
+
+    assert store.get_chat_conversation_id(1001) is None

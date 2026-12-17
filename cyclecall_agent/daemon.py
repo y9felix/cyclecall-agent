@@ -203,6 +203,7 @@ class CyclecallDaemon:
         self.store = store
         self.runner = runner
         self._edit_interval = 1.5
+        self._chat_locks: dict[int, asyncio.Lock] = {}
 
     async def _download_reply_media(self, client: Any, message: Any, triggered: TriggeredMessage) -> str | None:
         reply_ctx = triggered.reply_context
@@ -234,6 +235,12 @@ class CyclecallDaemon:
         )
         if triggered is None:
             return
+
+        lock = self._chat_locks.setdefault(triggered.chat_id, asyncio.Lock())
+        async with lock:
+            await self._handle_triggered(client, message, triggered)
+
+    async def _handle_triggered(self, client: Any, message: Any, triggered: TriggeredMessage) -> None:
 
         send_kwargs: dict[str, Any] = {"reply_to_message_id": triggered.message_id}
         if triggered.thread_id is not None:
@@ -285,18 +292,15 @@ class CyclecallDaemon:
 
         chunks = split_telegram_text(final_text, limit=4096)
 
-        sent_message_ids: list[int] = []
         for idx, chunk in enumerate(chunks):
             chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
-            sent_msg = await _call_with_floodwait(
+            await _call_with_floodwait(
                 lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
                     chat_id=triggered.chat_id,
                     text=text_chunk,
                     **kw,
                 )
             )
-            if sent_msg is not None:
-                sent_message_ids.append(sent_msg.id)
 
         if result is not None and result.conversation_id:
             self.store.save_chat_conversation_id(triggered.chat_id, result.conversation_id)
