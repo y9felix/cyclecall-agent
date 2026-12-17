@@ -299,3 +299,48 @@ async def test_handles_error_rpc_response(monkeypatch, tmp_path: Path):
 
     assert res.status == "ERROR"
     assert res.error == "boom"
+
+
+async def test_prewarm_discards_session_if_set_model_fails_and_falls_back_when_models_none(monkeypatch, tmp_path: Path):
+    proc = _FakeAcpProc()
+
+    def custom_rpc(msg: dict[str, Any]) -> None:
+        proc.requests.append(msg)
+        req_id = msg["id"]
+        method = msg["method"]
+        params = msg.get("params", {})
+        if method == "initialize":
+            proc.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {"protocolVersion": 1}})
+        elif method == "session/new":
+            proc._session_counter += 1
+            sid = f"sess-{proc._session_counter}"
+            proc.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {"sessionId": sid, "models": None}})
+        elif method == "session/set_mode":
+            proc.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "session/set_model":
+            if params.get("sessionId") == "sess-1":
+                proc.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "models not ready"}})
+            else:
+                proc.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {}})
+        elif method == "session/prompt":
+            asyncio.create_task(proc._finish_prompt(req_id, params["sessionId"]))
+
+    proc.stdin = _FakeStdin(custom_rpc)
+
+    async def fake_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    runner = AgyRunner(workspace_dir=tmp_path)
+    await runner.start()
+    await asyncio.sleep(0.05)
+    assert runner._warm_session_id is None
+
+    res = await runner.run_turn("hi")
+    await runner.stop()
+
+    assert res.status == "SUCCESS"
+    assert res.conversation_id == "sess-2"
+    set_model_calls = [r for r in proc.requests if r["method"] == "session/set_model"]
+    assert any(r["params"] == {"sessionId": "sess-2", "modelId": "gemini-4-hydrogen-low"} for r in set_model_calls)

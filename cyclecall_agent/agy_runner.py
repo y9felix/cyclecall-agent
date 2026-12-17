@@ -74,7 +74,7 @@ class AgyRunner:
 
     async def _prewarm_one(self) -> None:
         try:
-            sid = await self._create_new_session()
+            sid = await self._create_new_session(require_model=True)
             self._warm_session_id = sid
         except Exception:
             pass
@@ -201,16 +201,18 @@ class AgyRunner:
         result = resp.get("result")
         return result if isinstance(result, dict) else {}
 
-    async def _create_new_session(self) -> str:
+    async def _create_new_session(self, require_model: bool = False) -> str:
         new_res = await self._rpc(
             "session/new",
             {"cwd": str(self.workspace_dir), "mcpServers": []},
         )
         sid = str(new_res["sessionId"])
-        await self._configure_session(sid, new_res.get("models"))
+        model_ok = await self._configure_session(sid, new_res.get("models"))
+        if require_model and not model_ok:
+            raise RuntimeError("failed to set model on prewarmed session")
         return sid
 
-    async def _configure_session(self, sid: str, models: Any) -> None:
+    async def _configure_session(self, sid: str, models: Any) -> bool:
         model_id: str | None = None
         if isinstance(models, dict):
             avail = models.get("availableModels")
@@ -229,18 +231,22 @@ class AgyRunner:
                 model_id = models["currentModelId"]
             elif avail_ids:
                 model_id = avail_ids[0]
+        if model_id is None:
+            model_id = _PREFERRED_MODEL_ID
 
         logger.info("session %s models=%s", sid, models)
         try:
             await self._rpc("session/set_mode", {"sessionId": sid, "modeId": _DEFAULT_MODE_ID})
         except RuntimeError as exc:
             logger.warning("session/set_mode(%s) failed: %s", _DEFAULT_MODE_ID, exc)
-        if model_id is not None:
-            try:
-                await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
-            except RuntimeError as exc:
-                logger.warning("session/set_model(%s) failed: %s", model_id, exc)
+        model_ok = False
+        try:
+            await self._rpc("session/set_model", {"sessionId": sid, "modelId": model_id})
+            model_ok = True
+        except RuntimeError as exc:
+            logger.warning("session/set_model(%s) failed: %s", model_id, exc)
         self._loaded_sessions.add(sid)
+        return model_ok
 
     async def _ensure_session(self, conversation_id: str | None) -> str:
         await self.start()
