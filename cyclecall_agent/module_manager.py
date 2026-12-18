@@ -17,7 +17,8 @@ from cyclecall_agent.store import ConversationStore
 
 logger = logging.getLogger(__name__)
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
-_DOT_CMD_RE = re.compile(r"^\.([A-Za-z][A-Za-z0-9_]*)(?:\s+(.*))?$", re.DOTALL)
+_CMD_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+_DOT_CMD_RE = re.compile(r"^\.([A-Za-z0-9_]+)(?:\s+(.*))?$", re.DOTALL)
 _BUILTIN_COMMANDS = frozenset({"modules", "load", "unload", "activate", "deactivate"})
 
 
@@ -25,6 +26,12 @@ def _validate_module_name(name: str) -> str:
     if not isinstance(name, str) or not _MODULE_NAME_RE.match(name):
         raise ValueError(f"Invalid module name: {name!r}")
     return name
+
+
+def _validate_command_name(name: str) -> str:
+    if not isinstance(name, str) or not _CMD_NAME_RE.match(name):
+        raise ValueError(f"Invalid command name: {name!r}")
+    return name.lower()
 
 
 @dataclass(frozen=True)
@@ -84,7 +91,7 @@ class ModuleContext:
         self._callbacks: list[_CallbackEntry] = []
 
     def command(self, name: str, allow_others: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        cmd_name = _validate_module_name(name).lower()
+        cmd_name = _validate_command_name(name)
 
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
             self._commands.append(
@@ -153,6 +160,7 @@ class ModuleManager:
         self.bot_client = bot_client
         self.bot_username = bot_username
         self._modules: dict[str, _LoadedModule] = {}
+        self._lifecycle_lock = asyncio.Lock()
 
     def set_bot(self, bot_client: Any, bot_username: str | None) -> None:
         self.bot_client = bot_client
@@ -184,13 +192,17 @@ class ModuleManager:
         await self._cancel_module_tasks(entry)
         if not entry.active:
             return
-        teardown = getattr(entry.module, "teardown", None)
-        if callable(teardown) and entry.context is not None:
-            res = teardown(entry.context)
-            if inspect.isawaitable(res):
-                await res
-        entry.active = False
-        entry.context = None
+        try:
+            teardown = getattr(entry.module, "teardown", None)
+            if callable(teardown) and entry.context is not None:
+                res = teardown(entry.context)
+                if inspect.isawaitable(res):
+                    await res
+        except Exception:
+            logger.exception("teardown failed in module '%s'", entry.name)
+        finally:
+            entry.active = False
+            entry.context = None
 
     async def _activate_entry(self, entry: _LoadedModule) -> None:
         if entry.active:
@@ -233,11 +245,11 @@ class ModuleManager:
                     names.add(path.stem)
         return [self._info(name) for name in sorted(names)]
 
-    async def load(self, name: str) -> dict[str, Any]:
+    async def _load_locked(self, name: str) -> dict[str, Any]:
         valid = _validate_module_name(name)
         path = self._module_path(valid)
         if valid in self._modules:
-            await self.unload(valid)
+            await self._unload_locked(valid)
 
         sys_name = self._sys_name(valid)
         spec = importlib.util.spec_from_file_location(sys_name, path)
@@ -265,7 +277,7 @@ class ModuleManager:
         self._modules[valid] = entry
         return self._info(valid)
 
-    async def unload(self, name: str) -> dict[str, Any]:
+    async def _unload_locked(self, name: str) -> dict[str, Any]:
         valid = _validate_module_name(name)
         entry = self._modules.pop(valid, None)
         if entry is None:
@@ -276,22 +288,40 @@ class ModuleManager:
             sys.modules.pop(self._sys_name(valid), None)
         return self._info(valid)
 
+    async def load(self, name: str) -> dict[str, Any]:
+        async with self._lifecycle_lock:
+            return await self._load_locked(name)
+
+    async def unload(self, name: str) -> dict[str, Any]:
+        async with self._lifecycle_lock:
+            return await self._unload_locked(name)
+
     async def activate(self, name: str) -> dict[str, Any]:
-        valid = _validate_module_name(name)
-        self.store.set_module_active(valid, True)
-        entry = self._modules.get(valid)
-        if entry is None:
-            return await self.load(valid)
-        await self._activate_entry(entry)
-        return self._info(valid)
+        async with self._lifecycle_lock:
+            valid = _validate_module_name(name)
+            entry = self._modules.get(valid)
+            if entry is None:
+                self._module_path(valid)
+                self.store.set_module_active(valid, True)
+                try:
+                    return await self._load_locked(valid)
+                except BaseException:
+                    self.store.set_module_active(valid, False)
+                    raise
+            await self._activate_entry(entry)
+            self.store.set_module_active(valid, True)
+            return self._info(valid)
 
     async def deactivate(self, name: str) -> dict[str, Any]:
-        valid = _validate_module_name(name)
-        self.store.set_module_active(valid, False)
-        entry = self._modules.get(valid)
-        if entry is not None:
-            await self._deactivate_entry(entry)
-        return self._info(valid)
+        async with self._lifecycle_lock:
+            valid = _validate_module_name(name)
+            entry = self._modules.get(valid)
+            if entry is None:
+                self._module_path(valid)
+            else:
+                await self._deactivate_entry(entry)
+            self.store.set_module_active(valid, False)
+            return self._info(valid)
 
     async def load_all(self) -> list[dict[str, Any]]:
         if not self.config.modules_dir.is_dir():
@@ -387,23 +417,22 @@ class ModuleManager:
                 if is_owner:
                     await self._handle_builtin(client, message, cmd, args)
                     return True
-                return False
-
-            for entry in list(self._modules.values()):
-                if not entry.active or entry.context is None:
-                    continue
-                for c_entry in entry.context._commands:
-                    if c_entry.command != cmd:
+            else:
+                for entry in list(self._modules.values()):
+                    if not entry.active or entry.context is None:
                         continue
-                    if not c_entry.allow_others and not is_owner:
-                        continue
-                    try:
-                        res = c_entry.handler(client, message, args)
-                        if inspect.isawaitable(res):
-                            await res
-                    except Exception:
-                        logger.exception("Command '.%s' failed in module '%s'", cmd, entry.name)
-                    return True
+                    for c_entry in entry.context._commands:
+                        if c_entry.command != cmd:
+                            continue
+                        if not c_entry.allow_others and not is_owner:
+                            continue
+                        try:
+                            res = c_entry.handler(client, message, args)
+                            if inspect.isawaitable(res):
+                                await res
+                        except Exception:
+                            logger.exception("Command '.%s' failed in module '%s'", cmd, entry.name)
+                        return True
 
         for entry in list(self._modules.values()):
             if not entry.active or entry.context is None:

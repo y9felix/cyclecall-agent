@@ -215,3 +215,35 @@ async def test_callback_dispatch_auth_and_prefix(tmp_path: Path):
     matching = SimpleNamespace(id="3", from_user=SimpleNamespace(id=6323172), data="mod:go")
     assert await mgr.dispatch_callback(bot, matching) is True
     assert bot.answers == [("3", "mod-ok", False)]
+
+
+async def test_activate_deactivate_missing_and_teardown_exception(tmp_path: Path):
+    from cyclecall_agent.module_manager import ModuleManager
+
+    cfg = _make_config(tmp_path)
+    store = ConversationStore(cfg.db_path)
+    client = _FakeClient()
+    (cfg.modules_dir / "bad_td.py").write_text(
+        "def setup(ctx):\n"
+        "    @ctx.command('2fa')\n"
+        "    async def _cmd(client, message, args):\n"
+        "        await client.send_message(message.chat.id, '2fa-ok')\n"
+        "def teardown(ctx):\n"
+        "    raise RuntimeError('td boom')\n",
+        encoding="utf-8",
+    )
+
+    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    with pytest.raises(FileNotFoundError):
+        await mgr.activate("missing")
+    with pytest.raises(FileNotFoundError):
+        await mgr.deactivate("missing")
+    assert store.list_module_states() == {}
+
+    await mgr.load("bad_td")
+    assert await mgr.dispatch_message(client, _msg(".2fa")) is True
+    assert client.sent[-1][1] == "2fa-ok"
+
+    await mgr.deactivate("bad_td")
+    assert store.get_module_active("bad_td") is False
+    assert await mgr.dispatch_message(client, _msg(".2fa")) is False

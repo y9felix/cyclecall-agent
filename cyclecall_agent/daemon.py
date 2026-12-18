@@ -443,6 +443,10 @@ class CyclecallDaemon:
         await bot_client.answer_inline_query(inline_query.id, [article], cache_time=0, is_personal=True)
 
     async def handle_callback_query(self, bot_client: Any, callback_query: Any) -> None:
+        if self.module_manager is not None:
+            if await self.module_manager.dispatch_callback(bot_client, callback_query):
+                return
+
         from_user = getattr(callback_query, "from_user", None)
         uid = getattr(from_user, "id", None)
         if uid != self.config.allowed_user_id:
@@ -451,10 +455,6 @@ class CyclecallDaemon:
             except Exception:
                 logger.warning("answer_callback_query failed for unauthorized user")
             return
-
-        if self.module_manager is not None:
-            if await self.module_manager.dispatch_callback(bot_client, callback_query):
-                return
 
         data = getattr(callback_query, "data", None)
         if not data:

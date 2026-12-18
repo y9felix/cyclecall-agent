@@ -620,26 +620,6 @@ class MtprotoBridge:
 
         return web.json_response({"ok": True, "result": _serialize(result)})
 
-    async def _handle_module_method(self, method: str, kwargs: dict[str, Any]) -> web.Response:
-        if self._module_manager is None:
-            return web.json_response({"error": "ModuleManager is not configured"}, status=503)
-        try:
-            if method == "module_list":
-                return web.json_response({"ok": True, "result": self._module_manager.list_modules()})
-            name = kwargs.get("name")
-            if not isinstance(name, str) or not name:
-                return web.json_response({"error": "Missing or invalid 'name'"}, status=400)
-            action = method.removeprefix("module_")
-            fn = getattr(self._module_manager, action)
-            result = await fn(name)
-            return web.json_response({"ok": True, "result": result})
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        except (FileNotFoundError, KeyError) as exc:
-            return web.json_response({"error": str(exc)}, status=404)
-        except Exception as exc:
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
-
     async def _handle_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
         chat_id = kwargs.get("chat_id")
         bot = kwargs.get("bot")

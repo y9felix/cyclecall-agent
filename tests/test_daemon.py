@@ -701,3 +701,39 @@ async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp
     cb = SimpleNamespace(id="cb-90", from_user=SimpleNamespace(id=config.allowed_user_id), data="ec:1")
     await daemon.handle_callback_query(bot, cb)
     assert bot.answers == [("cb-90", "mod-cb", False)]
+
+
+async def test_daemon_allows_allow_others_module_callback(tmp_path: Path):
+    from cyclecall_agent.module_manager import ModuleManager
+
+    config = _make_config(tmp_path)
+    config.modules_dir.mkdir(parents=True, exist_ok=True)
+    (config.modules_dir / "pubcb.py").write_text(
+        "def setup(ctx):\n"
+        "    @ctx.on_callback(prefix='pub:', allow_others=True)\n"
+        "    async def _cb(bot_client, cb):\n"
+        "        await bot_client.answer_callback_query(cb.id, text='public-ok')\n",
+        encoding="utf-8",
+    )
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _NoopRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("runner should not run")
+
+    class _FakeBot:
+        def __init__(self):
+            self.answers = []
+
+        async def answer_callback_query(self, qid, text="", show_alert=False):
+            self.answers.append((qid, text, show_alert))
+
+    mgr = ModuleManager(config=config, client=client, store=store)
+    await mgr.load_all()
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner(), module_manager=mgr)
+
+    bot = _FakeBot()
+    cb = SimpleNamespace(id="cb-pub", from_user=SimpleNamespace(id=999999), data="pub:1")
+    await daemon.handle_callback_query(bot, cb)
+    assert bot.answers == [("cb-pub", "public-ok", False)]
