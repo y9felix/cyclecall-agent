@@ -569,3 +569,93 @@ async def test_recent_chat_history_failure_degrades_gracefully(tmp_path: Path):
 
     assert len(runner.calls) == 1
     assert "recent_messages:" not in runner.calls[0]["prompt"]
+
+
+async def test_inline_query_handler_authorizes_and_renders_card(tmp_path: Path):
+    from cyclecall_agent.mtproto_bridge import InlineCardStore
+    from pyrogram.types import InlineKeyboardMarkup, InlineQueryResultArticle
+
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+    card_store = InlineCardStore()
+    token = card_store.put(
+        {
+            "title": "Action",
+            "description": "desc",
+            "text": "Choose option",
+            "buttons": [[{"text": "OK", "callback_data": "ok:1"}]],
+        }
+    )
+
+    class _NoopRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("should not run")
+
+    class _FakeBotClient:
+        def __init__(self):
+            self.answers = []
+
+        async def answer_inline_query(self, inline_query_id, results, cache_time=0, is_personal=True):
+            self.answers.append((inline_query_id, results, cache_time, is_personal))
+
+    daemon = CyclecallDaemon(config=config, client=_FakeClient(), store=store, runner=_NoopRunner(), card_store=card_store)
+    bot_client = _FakeBotClient()
+
+    unauth_q = SimpleNamespace(id="iq-1", from_user=SimpleNamespace(id=999999), query=f"__cc:{token}")
+    await daemon.handle_inline_query(bot_client, unauth_q)
+    assert bot_client.answers[-1][1] == []
+
+    auth_q = SimpleNamespace(id="iq-2", from_user=SimpleNamespace(id=config.self_user_id), query=f"__cc:{token}")
+    await daemon.handle_inline_query(bot_client, auth_q)
+    results = bot_client.answers[-1][1]
+    assert len(results) == 1
+    assert isinstance(results[0], InlineQueryResultArticle)
+    assert isinstance(results[0].reply_markup, InlineKeyboardMarkup)
+
+
+async def test_callback_query_handler_enforces_allowed_user_and_routes_turn(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+
+    class _CaptureRunner:
+        def __init__(self):
+            self.calls = []
+
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            self.calls.append({"prompt": prompt, "conversation_id": conversation_id})
+            return AgyResult(conversation_id="conv-cb", text="handled", status="SUCCESS")
+
+    class _FakeBotClient:
+        def __init__(self):
+            self.answers = []
+
+        async def answer_callback_query(self, callback_query_id, text="", show_alert=False):
+            self.answers.append((callback_query_id, text, show_alert))
+
+    runner = _CaptureRunner()
+    daemon = CyclecallDaemon(config=config, client=_FakeClient(), store=store, runner=runner)
+    bot_client = _FakeBotClient()
+
+    unauth_cb = SimpleNamespace(
+        id="cb-1",
+        from_user=SimpleNamespace(id=999999),
+        data="act:go",
+        inline_message_id="im-1",
+        message=None,
+    )
+    await daemon.handle_callback_query(bot_client, unauth_cb)
+    assert bot_client.answers[-1] == ("cb-1", "Not allowed", True)
+    assert runner.calls == []
+
+    auth_cb = SimpleNamespace(
+        id="cb-2",
+        from_user=SimpleNamespace(id=config.allowed_user_id),
+        data="act:go",
+        inline_message_id="im-1",
+        message=None,
+    )
+    await daemon.handle_callback_query(bot_client, auth_cb)
+    assert bot_client.answers[-1] == ("cb-2", "", False)
+    assert len(runner.calls) == 1
+    assert "act:go" in runner.calls[0]["prompt"]
+    assert "im-1" in runner.calls[0]["prompt"]
