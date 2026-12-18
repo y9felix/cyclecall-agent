@@ -5,12 +5,33 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cyclecall-agent"
 version = "0.1.0"
+description = "AI-native Telegram MTProto userbot daemon with a live Unix-socket bridge, companion Bot API, and hot-reloadable modules"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "y9felix" }]
 requires-python = ">=3.11"
+keywords = ["telegram", "userbot", "mtproto", "kurigram", "ai-agent", "bot-api"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Communications :: Chat",
+]
 dependencies = [
     "kurigram",
     "tgcrypto",
     "aiohttp",
 ]
+
+[project.urls]
+Homepage = "https://github.com/y9felix/cyclecall-agent"
+Repository = "https://github.com/y9felix/cyclecall-agent"
+Issues = "https://github.com/y9felix/cyclecall-agent/issues"
 
 [project.optional-dependencies]
 dev = [

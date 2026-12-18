@@ -22,6 +22,7 @@ def _make_config(tmp_path: Path) -> Config:
         db_path=tmp_path / "state.db",
         workspace_dir=tmp_path,
         scratch_dir=tmp_path / "scratch",
+        modules_dir=tmp_path / "modules",
     )
 
 

@@ -1,3 +1,10 @@
 __pycache__/
 *.egg-info/
 .pytest_cache/
+.env
+*.session*
+*.db
+.venv/
+venv/
+build/
+dist/
