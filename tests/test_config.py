@@ -66,3 +66,9 @@ def test_load_config_missing_or_invalid_required():
         load_config({"API_ID": "not-an-int", "API_HASH": "abc"})
     with pytest.raises(ValueError):
         load_config({"API_ID": "12345"})
+
+
+def test_load_config_optional_bot_token():
+    assert load_config({"API_ID": "123", "API_HASH": "abc"}).bot_token is None
+    assert load_config({"API_ID": "123", "API_HASH": "abc", "BOT_TOKEN": "   "}).bot_token is None
+    assert load_config({"API_ID": "123", "API_HASH": "abc", "BOT_TOKEN": " 123:ABC "}).bot_token == "123:ABC"

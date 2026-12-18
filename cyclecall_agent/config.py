@@ -44,6 +44,7 @@ class Config:
     db_path: Path = field(default_factory=lambda: _default_data_dir() / "state.db")
     workspace_dir: Path = field(default_factory=Path.home)
     scratch_dir: Path = field(default_factory=lambda: _default_data_dir() / "scratch")
+    bot_token: str | None = None
 
 
 def load_config(env: Mapping[str, str] | None = None) -> Config:
@@ -73,4 +74,5 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         db_path=_path_from_env(source, "DB_PATH", data_dir / "state.db"),
         workspace_dir=_path_from_env(source, "WORKSPACE_DIR", home),
         scratch_dir=_path_from_env(source, "SCRATCH_DIR", data_dir / "scratch"),
+        bot_token=source.get("BOT_TOKEN", "").strip() or None,
     )
