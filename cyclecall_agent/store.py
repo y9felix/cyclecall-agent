@@ -26,6 +26,14 @@ class ConversationStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS module_states (
+                    name TEXT PRIMARY KEY NOT NULL,
+                    active INTEGER NOT NULL
+                )
+                """
+            )
 
     def get_conversation_id(self, chat_id: int, message_id: int) -> str | None:
         with closing(sqlite3.connect(self.db_path)) as conn:
@@ -71,3 +79,27 @@ class ConversationStore:
                 "DELETE FROM chat_conversations WHERE chat_id = ?",
                 (chat_id,),
             )
+
+    def get_module_active(self, name: str) -> bool | None:
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            row = conn.execute(
+                "SELECT active FROM module_states WHERE name = ?",
+                (name,),
+            ).fetchone()
+        return bool(row[0]) if row is not None else None
+
+    def set_module_active(self, name: str, active: bool) -> None:
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.execute(
+                """
+                INSERT INTO module_states (name, active)
+                VALUES (?, ?)
+                ON CONFLICT(name) DO UPDATE SET active = excluded.active
+                """,
+                (name, 1 if active else 0),
+            )
+
+    def list_module_states(self) -> dict[str, bool]:
+        with closing(sqlite3.connect(self.db_path)) as conn:
+            rows = conn.execute("SELECT name, active FROM module_states ORDER BY name").fetchall()
+        return {str(name): bool(active) for name, active in rows}

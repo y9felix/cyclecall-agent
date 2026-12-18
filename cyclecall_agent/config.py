@@ -19,6 +19,10 @@ def _default_runtime_dir(xdg_runtime_dir: str | None = None) -> Path:
     return Path(f"/run/user/{os.getuid()}")
 
 
+def _default_modules_dir() -> Path:
+    return Path(__file__).resolve().parent.parent / "modules"
+
+
 def _path_from_env(env: Mapping[str, str], key: str, default: Path) -> Path:
     raw = env.get(key)
     if raw:
@@ -44,6 +48,7 @@ class Config:
     db_path: Path = field(default_factory=lambda: _default_data_dir() / "state.db")
     workspace_dir: Path = field(default_factory=Path.home)
     scratch_dir: Path = field(default_factory=lambda: _default_data_dir() / "scratch")
+    modules_dir: Path = field(default_factory=_default_modules_dir)
     bot_token: str | None = None
 
 
@@ -74,5 +79,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         db_path=_path_from_env(source, "DB_PATH", data_dir / "state.db"),
         workspace_dir=_path_from_env(source, "WORKSPACE_DIR", home),
         scratch_dir=_path_from_env(source, "SCRATCH_DIR", data_dir / "scratch"),
+        modules_dir=_path_from_env(source, "MODULES_DIR", _default_modules_dir()),
         bot_token=source.get("BOT_TOKEN", "").strip() or None,
     )

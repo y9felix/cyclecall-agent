@@ -74,3 +74,21 @@ def test_chat_conversations_schema(tmp_path: Path):
         ("chat_id", "INTEGER", 1, 1),
         ("conversation_id", "TEXT", 1, 0),
     ]
+
+
+def test_module_states_round_trip(tmp_path: Path):
+    db_path = tmp_path / "state.db"
+    store = ConversationStore(db_path)
+
+    assert store.get_module_active("ping") is None
+    assert store.list_module_states() == {}
+
+    store.set_module_active("ping", True)
+    store.set_module_active("watcher", False)
+    assert store.get_module_active("ping") is True
+    assert store.get_module_active("watcher") is False
+    assert store.list_module_states() == {"ping": True, "watcher": False}
+
+    store.set_module_active("ping", False)
+    reloaded = ConversationStore(db_path)
+    assert reloaded.get_module_active("ping") is False

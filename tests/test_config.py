@@ -72,3 +72,10 @@ def test_load_config_optional_bot_token():
     assert load_config({"API_ID": "123", "API_HASH": "abc"}).bot_token is None
     assert load_config({"API_ID": "123", "API_HASH": "abc", "BOT_TOKEN": "   "}).bot_token is None
     assert load_config({"API_ID": "123", "API_HASH": "abc", "BOT_TOKEN": " 123:ABC "}).bot_token == "123:ABC"
+
+
+def test_load_config_modules_dir_default_and_override():
+    default_cfg = load_config({"API_ID": "123", "API_HASH": "abc"})
+    assert default_cfg.modules_dir == Path("/home/felix/.local/src/cyclecall-agent/modules")
+    override_cfg = load_config({"API_ID": "123", "API_HASH": "abc", "MODULES_DIR": "/tmp/custom-mods"})
+    assert override_cfg.modules_dir == Path("/tmp/custom-mods")
