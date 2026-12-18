@@ -761,3 +761,80 @@ async def test_bridge_module_lifecycle_methods(tmp_path):
                 assert resp.status == 404
     finally:
         await bridge.stop()
+
+
+async def test_coerces_schedule_date_and_raw_invoke_peer(tmp_path):
+    class _ScheduleClient:
+        def __init__(self):
+            self.calls = []
+
+        async def send_message(self, **kwargs):
+            self.calls.append(("send_message", kwargs))
+            return SimpleNamespace(id=1)
+
+        async def resolve_peer(self, peer):
+            self.calls.append(("resolve_peer", peer))
+            return SimpleNamespace(user_id=peer, access_hash=0)
+
+        async def invoke(self, tl_obj):
+            self.calls.append(("invoke", tl_obj))
+            return SimpleNamespace(ok=True)
+
+    client = _ScheduleClient()
+    sock = tmp_path / "sched.sock"
+    bridge = MtprotoBridge(client=client, socket_path=sock)
+    await bridge.start()
+    try:
+        connector = aiohttp.UnixConnector(path=str(sock))
+        async with aiohttp.ClientSession(connector=connector) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "send_message",
+                    "kwargs": {
+                        "chat_id": 6323172,
+                        "text": "later",
+                        "schedule_date": "2026-12-20T01:23:00+07:00",
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                sd = client.calls[-1][1]["schedule_date"]
+                assert isinstance(sd, datetime)
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "send_message",
+                    "kwargs": {
+                        "chat_id": 6323172,
+                        "text": "later-ts",
+                        "schedule_date": 1797698580,
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                sd_ts = client.calls[-1][1]["schedule_date"]
+                assert isinstance(sd_ts, datetime)
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "raw_invoke",
+                    "kwargs": {
+                        "fn": "messages.SendMessage",
+                        "kwargs": {
+                            "peer": 6323172,
+                            "message": "hi",
+                            "random_id": 12345,
+                            "schedule_date": "2026-12-20T01:23:00+07:00",
+                        },
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                assert ("resolve_peer", 6323172) in client.calls
+                tl_obj = client.calls[-1][1]
+                assert isinstance(tl_obj.schedule_date, int)
+    finally:
+        await bridge.stop()

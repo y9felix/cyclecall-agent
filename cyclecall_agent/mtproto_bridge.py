@@ -2,7 +2,7 @@ import base64
 from collections import OrderedDict
 from collections.abc import Mapping
 import dataclasses
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 import inspect
 from io import BytesIO
@@ -361,12 +361,23 @@ def _coerce_input_media(item: Any) -> Any:
     return cls(**params)
 
 
+def _coerce_datetime(value: Any) -> Any:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return datetime.fromtimestamp(value, tz=timezone.utc)
+    if isinstance(value, str) and value.strip():
+        return datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    return value
+
+
 def _coerce_kwargs(method: str, kwargs: dict[str, Any]) -> dict[str, Any]:
-    if method == "send_media_group" and isinstance(kwargs.get("media"), list):
-        return {**kwargs, "media": [_coerce_input_media(item) for item in kwargs["media"]]}
-    if method == "edit_message_media" and isinstance(kwargs.get("media"), dict):
-        return {**kwargs, "media": _coerce_input_media(kwargs["media"])}
-    return kwargs
+    out = dict(kwargs)
+    if method == "send_media_group" and isinstance(out.get("media"), list):
+        out["media"] = [_coerce_input_media(item) for item in out["media"]]
+    if method == "edit_message_media" and isinstance(out.get("media"), dict):
+        out["media"] = _coerce_input_media(out["media"])
+    if "schedule_date" in out and out["schedule_date"] is not None:
+        out["schedule_date"] = _coerce_datetime(out["schedule_date"])
+    return out
 
 
 def _serialize(value: Any, ancestors: frozenset[int] = frozenset()) -> Any:
@@ -578,7 +589,12 @@ class MtprotoBridge:
             if not isinstance(tl_kwargs, dict):
                 return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
             try:
-                tl_obj = tl_cls(**tl_kwargs)
+                resolved_kwargs = dict(tl_kwargs)
+                if isinstance(resolved_kwargs.get("peer"), (int, str)) and not isinstance(resolved_kwargs.get("peer"), bool):
+                    resolved_kwargs["peer"] = await self._client.resolve_peer(resolved_kwargs["peer"])
+                if isinstance(resolved_kwargs.get("schedule_date"), str):
+                    resolved_kwargs["schedule_date"] = int(_coerce_datetime(resolved_kwargs["schedule_date"]).timestamp())
+                tl_obj = tl_cls(**resolved_kwargs)
                 result = await self._client.invoke(tl_obj)
             except TypeError as exc:
                 return web.json_response({"error": f"TypeError: {exc}"}, status=400)
