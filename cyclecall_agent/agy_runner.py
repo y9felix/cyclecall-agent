@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 _STDOUT_LIMIT = 4 * 1024 * 1024
-_PREFERRED_MODEL_ID = "gemini-4-hydrogen-medium"
+_PREFERRED_MODEL_ID = "gemini-helium-low"
 _DEFAULT_MODE_ID = "accept-edits"
 
 _NON_SYSADMIN_GUARDRAIL = (
