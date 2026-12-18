@@ -738,3 +738,31 @@ async def test_daemon_allows_allow_others_module_callback(tmp_path: Path):
     cb = SimpleNamespace(id="cb-pub", from_user=SimpleNamespace(id=999999), data="pub:1")
     await daemon.handle_callback_query(bot, cb)
     assert bot.answers == [("cb-pub", "public-ok", False)]
+
+
+async def test_over_entity_or_char_limit_sends_markdown_document(tmp_path: Path):
+    config = _make_config(tmp_path)
+    store = ConversationStore(config.db_path)
+
+    class _DocClient(_FakeClient):
+        def __init__(self):
+            super().__init__()
+            self.docs = []
+
+        async def send_document(self, chat_id, document, **kwargs):
+            self.docs.append({"chat_id": chat_id, "document": document, "kwargs": kwargs})
+            return SimpleNamespace(id=999)
+
+    many_entities_text = "\n".join(f"- **item {i}:** `val{i}`" for i in range(60))
+
+    class _Runner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            return AgyResult(conversation_id="conv-md", text=many_entities_text, status="SUCCESS")
+
+    client = _DocClient()
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_Runner())
+    await daemon.handle_message(client, _make_message(message_id=101, chat_id=1001, text="раб dump"))
+
+    assert len(client.docs) == 1
+    assert client.sent == []
+    assert Path(client.docs[0]["document"]).read_text(encoding="utf-8") == many_entities_text

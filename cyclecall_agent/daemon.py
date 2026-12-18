@@ -185,9 +185,6 @@ async def _prepare_final_message(
         return text, {}
 
     plain_text = parsed.get("message", text)
-    if len(plain_text.splitlines()) <= max_lines or len(plain_text) > limit:
-        return text, {}
-
     raw_entities = parsed.get("entities") or []
     entities: list[MessageEntity] = []
     has_blockquote = False
@@ -232,14 +229,23 @@ async def _prepare_final_message(
                     )
                 )
 
+    max_entities = 99 if (not has_blockquote and len(plain_text.splitlines()) > max_lines) else 100
+    if len(plain_text) > limit or len(entities) > max_entities:
+        return text, {"_send_as_md": True}
+
+    if len(plain_text.splitlines()) <= max_lines:
+        return text, {}
+
     if not has_blockquote and plain_text:
-        entities.append(
+        utf16_len = len(plain_text.encode("utf-16-le")) // 2
+        entities.insert(
+            0,
             MessageEntity(
                 type=MessageEntityType.BLOCKQUOTE,
                 offset=0,
-                length=len(plain_text),
+                length=utf16_len,
                 expandable=True,
-            )
+            ),
         )
 
     return plain_text, {"parse_mode": ParseMode.DISABLED, "entities": entities}
@@ -384,17 +390,30 @@ class CyclecallDaemon:
                 else:
                     final_text = raw_final
 
-            chunks = split_telegram_text(final_text, limit=4096)
-
-            for idx, chunk in enumerate(chunks):
-                chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
+            if extra_kwargs.pop("_send_as_md", False):
+                self.config.scratch_dir.mkdir(parents=True, exist_ok=True)
+                md_path = self.config.scratch_dir / f"reply-{triggered.message_id}.md"
+                md_path.write_text(final_text, encoding="utf-8")
                 await _call_with_floodwait(
-                    lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
+                    lambda p=str(md_path): client.send_document(
                         chat_id=triggered.chat_id,
-                        text=text_chunk,
-                        **kw,
+                        document=p,
+                        caption="Response attached (.md)",
+                        **send_kwargs,
                     )
                 )
+            else:
+                chunks = split_telegram_text(final_text, limit=4096)
+
+                for idx, chunk in enumerate(chunks):
+                    chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
+                    await _call_with_floodwait(
+                        lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
+                            chat_id=triggered.chat_id,
+                            text=text_chunk,
+                            **kw,
+                        )
+                    )
 
             if result is not None and result.conversation_id:
                 self.store.save_chat_conversation_id(triggered.chat_id, result.conversation_id)
