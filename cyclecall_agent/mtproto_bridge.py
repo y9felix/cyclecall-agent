@@ -242,6 +242,11 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "inline_send",
     "bot_inline_send",
     "bot_call",
+    "module_list",
+    "module_load",
+    "module_unload",
+    "module_activate",
+    "module_deactivate",
     "raw_invoke",
 )
 
@@ -456,6 +461,10 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
             "signature": "(method: str, kwargs: dict | None = None)",
             "doc": f"Invoke an allowlisted Bot API method ({allowed_list}).",
         }
+    if name == "module_list":
+        return {"signature": "()", "doc": "List discovered/loaded userbot modules and their state."}
+    if name in {"module_load", "module_unload", "module_activate", "module_deactivate"}:
+        return {"signature": "(name: str)", "doc": f"{name.replace('_', ' ').title()} a module without restart."}
     fn = getattr(client, name, None)
     kurigram_fn = getattr(Client, name, None)
     target = fn if fn is not None else kurigram_fn
@@ -479,12 +488,14 @@ class MtprotoBridge:
         bot_client: Any = None,
         bot_username: str | None = None,
         card_store: InlineCardStore | None = None,
+        module_manager: Any = None,
     ) -> None:
         self._client = client
         self._socket_path = Path(socket_path)
         self._bot_client = bot_client
         self._bot_username = bot_username
         self._card_store = card_store if card_store is not None else InlineCardStore()
+        self._module_manager = module_manager
         self._runner: web.AppRunner | None = None
 
     async def start(self) -> None:
@@ -549,6 +560,9 @@ class MtprotoBridge:
         if method == "bot_call":
             return await self._handle_bot_call(kwargs)
 
+        if method in {"module_list", "module_load", "module_unload", "module_activate", "module_deactivate"}:
+            return await self._handle_module_method(method, kwargs)
+
         if method == "raw_invoke":
             fn_name = kwargs.get("fn")
             if not isinstance(fn_name, str) or not fn_name:
@@ -605,6 +619,26 @@ class MtprotoBridge:
             return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
 
         return web.json_response({"ok": True, "result": _serialize(result)})
+
+    async def _handle_module_method(self, method: str, kwargs: dict[str, Any]) -> web.Response:
+        if self._module_manager is None:
+            return web.json_response({"error": "ModuleManager is not configured"}, status=503)
+        try:
+            if method == "module_list":
+                return web.json_response({"ok": True, "result": self._module_manager.list_modules()})
+            name = kwargs.get("name")
+            if not isinstance(name, str) or not name:
+                return web.json_response({"error": "Missing or invalid 'name'"}, status=400)
+            action = method.removeprefix("module_")
+            fn = getattr(self._module_manager, action)
+            result = await fn(name)
+            return web.json_response({"ok": True, "result": result})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except (FileNotFoundError, KeyError) as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except Exception as exc:
+            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
 
     async def _handle_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
         chat_id = kwargs.get("chat_id")
@@ -744,3 +778,23 @@ class MtprotoBridge:
             return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
 
         return web.json_response({"ok": True, "result": _serialize(result)})
+
+    async def _handle_module_method(self, method: str, kwargs: dict[str, Any]) -> web.Response:
+        if self._module_manager is None:
+            return web.json_response({"error": "ModuleManager is not configured"}, status=503)
+        try:
+            if method == "module_list":
+                return web.json_response({"ok": True, "result": self._module_manager.list_modules()})
+            name = kwargs.get("name")
+            if not isinstance(name, str) or not name:
+                return web.json_response({"error": "Missing or invalid 'name'"}, status=400)
+            action = method.removeprefix("module_")
+            fn = getattr(self._module_manager, action)
+            result = await fn(name)
+            return web.json_response({"ok": True, "result": result})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except (FileNotFoundError, KeyError) as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        except Exception as exc:
+            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)

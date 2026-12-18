@@ -700,3 +700,64 @@ async def test_bot_call_coerces_commands_empty_markup_and_validates_buttons(tmp_
                 assert resp.status == 400
     finally:
         await bridge.stop()
+
+
+async def test_bridge_module_lifecycle_methods(tmp_path):
+    from cyclecall_agent.config import Config
+    from cyclecall_agent.module_manager import ModuleManager
+    from cyclecall_agent.store import ConversationStore
+
+    modules_dir = tmp_path / "modules"
+    modules_dir.mkdir(parents=True, exist_ok=True)
+    (modules_dir / "sample.py").write_text(
+        "def setup(ctx):\n"
+        "    @ctx.command('sample')\n"
+        "    async def _sample(client, message, args):\n"
+        "        pass\n",
+        encoding="utf-8",
+    )
+    cfg = Config(
+        api_id=1,
+        api_hash="x",
+        session_path=tmp_path / "s",
+        socket_path=tmp_path / "m.sock",
+        db_path=tmp_path / "d.db",
+        workspace_dir=tmp_path,
+        scratch_dir=tmp_path / "sc",
+        modules_dir=modules_dir,
+    )
+    mgr = ModuleManager(config=cfg, client=SimpleNamespace(), store=ConversationStore(cfg.db_path))
+    sock = tmp_path / "mods.sock"
+    bridge = MtprotoBridge(client=SimpleNamespace(), socket_path=sock, module_manager=mgr)
+    await bridge.start()
+    try:
+        connector = aiohttp.UnixConnector(path=str(sock))
+        async with aiohttp.ClientSession(connector=connector) as session:
+            async with session.post("http://localhost/call", json={"method": "module_load", "kwargs": {"name": "sample"}}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["result"]["active"] is True
+
+            async with session.post("http://localhost/call", json={"method": "module_list", "kwargs": {}}) as resp:
+                assert resp.status == 200
+                mods = (await resp.json())["result"]
+                assert mods[0]["name"] == "sample"
+
+            async with session.post("http://localhost/call", json={"method": "module_deactivate", "kwargs": {"name": "sample"}}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["result"]["active"] is False
+
+            async with session.post("http://localhost/call", json={"method": "module_activate", "kwargs": {"name": "sample"}}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["result"]["active"] is True
+
+            async with session.post("http://localhost/call", json={"method": "module_unload", "kwargs": {"name": "sample"}}) as resp:
+                assert resp.status == 200
+                assert (await resp.json())["result"]["loaded"] is False
+
+            async with session.post("http://localhost/call", json={"method": "module_load", "kwargs": {"name": "../bad"}}) as resp:
+                assert resp.status == 400
+
+            async with session.post("http://localhost/call", json={"method": "module_load", "kwargs": {"name": "missing"}}) as resp:
+                assert resp.status == 404
+    finally:
+        await bridge.stop()

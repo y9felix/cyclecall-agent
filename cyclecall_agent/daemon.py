@@ -17,6 +17,7 @@ from pyrogram.types import (
 
 from cyclecall_agent.agy_runner import AgyRunner
 from cyclecall_agent.config import Config, load_config
+from cyclecall_agent.module_manager import ModuleManager
 from cyclecall_agent.mtproto_bridge import (
     InlineCardStore,
     MtprotoBridge,
@@ -279,12 +280,14 @@ class CyclecallDaemon:
         store: ConversationStore,
         runner: AgyRunner,
         card_store: InlineCardStore | None = None,
+        module_manager: ModuleManager | None = None,
     ) -> None:
         self.config = config
         self.client = client
         self.store = store
         self.runner = runner
         self.card_store = card_store if card_store is not None else InlineCardStore()
+        self.module_manager = module_manager
         self._edit_interval = 1.5
         self._action_interval = 4.0
         self._chat_locks: dict[int, asyncio.Lock] = {}
@@ -312,6 +315,10 @@ class CyclecallDaemon:
         return str(downloaded) if downloaded else None
 
     async def handle_message(self, client: Any, message: Any) -> None:
+        if self.module_manager is not None:
+            if await self.module_manager.dispatch_message(client, message):
+                return
+
         triggered = parse_trigger(
             message,
             allowed_user_id=self.config.allowed_user_id,
@@ -445,6 +452,10 @@ class CyclecallDaemon:
                 logger.warning("answer_callback_query failed for unauthorized user")
             return
 
+        if self.module_manager is not None:
+            if await self.module_manager.dispatch_callback(bot_client, callback_query):
+                return
+
         data = getattr(callback_query, "data", None)
         if not data:
             try:
@@ -506,7 +517,15 @@ async def run_daemon(config: Config) -> None:
     store = ConversationStore(config.db_path)
     runner = AgyRunner(config.workspace_dir)
     card_store = InlineCardStore()
-    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=runner, card_store=card_store)
+    module_manager = ModuleManager(config=config, client=client, store=store, card_store=card_store)
+    daemon = CyclecallDaemon(
+        config=config,
+        client=client,
+        store=store,
+        runner=runner,
+        card_store=card_store,
+        module_manager=module_manager,
+    )
     client.add_handler(MessageHandler(daemon.handle_message))
 
     bot_client: Client | None = None
@@ -534,17 +553,24 @@ async def run_daemon(config: Config) -> None:
             bot_started = True
             bot_me = await bot_client.get_me()
             bot_username = getattr(bot_me, "username", None)
+            module_manager.set_bot(bot_client, bot_username)
 
+        await module_manager.load_all()
         bridge = MtprotoBridge(
             client=client,
             socket_path=config.socket_path,
             bot_client=bot_client,
             bot_username=bot_username,
             card_store=card_store,
+            module_manager=module_manager,
         )
         await bridge.start()
         await idle()
     finally:
+        try:
+            await module_manager.shutdown()
+        except Exception:
+            logger.exception("module_manager shutdown failed")
         if bridge is not None:
             try:
                 await bridge.stop()

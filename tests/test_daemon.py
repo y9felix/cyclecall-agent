@@ -659,3 +659,45 @@ async def test_callback_query_handler_enforces_allowed_user_and_routes_turn(tmp_
     assert len(runner.calls) == 1
     assert "act:go" in runner.calls[0]["prompt"]
     assert "im-1" in runner.calls[0]["prompt"]
+
+
+async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp_path: Path):
+    from cyclecall_agent.module_manager import ModuleManager
+
+    config = _make_config(tmp_path)
+    config.modules_dir.mkdir(parents=True, exist_ok=True)
+    (config.modules_dir / "echo.py").write_text(
+        "def setup(ctx):\n"
+        "    @ctx.command('echo')\n"
+        "    async def _echo(client, message, args):\n"
+        "        await client.send_message(message.chat.id, f'echo:{args}')\n"
+        "    @ctx.on_callback(prefix='ec:')\n"
+        "    async def _cb(bot_client, cb):\n"
+        "        await bot_client.answer_callback_query(cb.id, text='mod-cb')\n",
+        encoding="utf-8",
+    )
+    store = ConversationStore(config.db_path)
+    client = _FakeClient()
+
+    class _FailIfCalledRunner:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+            raise AssertionError("runner should not be called for module command/callback")
+
+    class _FakeBot:
+        def __init__(self):
+            self.answers = []
+
+        async def answer_callback_query(self, qid, text="", show_alert=False):
+            self.answers.append((qid, text, show_alert))
+
+    mgr = ModuleManager(config=config, client=client, store=store)
+    await mgr.load_all()
+    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FailIfCalledRunner(), module_manager=mgr)
+
+    await daemon.handle_message(client, _make_message(message_id=90, chat_id=1001, text=".echo hello"))
+    assert client.sent[-1]["text"] == "echo:hello"
+
+    bot = _FakeBot()
+    cb = SimpleNamespace(id="cb-90", from_user=SimpleNamespace(id=config.allowed_user_id), data="ec:1")
+    await daemon.handle_callback_query(bot, cb)
+    assert bot.answers == [("cb-90", "mod-cb", False)]
