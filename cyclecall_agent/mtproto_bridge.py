@@ -1,4 +1,5 @@
 import base64
+from collections import OrderedDict
 from collections.abc import Mapping
 import dataclasses
 from datetime import date, datetime, timedelta
@@ -8,10 +9,13 @@ from io import BytesIO
 import os
 from pathlib import Path, PurePath
 from typing import Any
+from uuid import uuid4
 
 from aiohttp import web
 from pyrogram import Client, raw
 from pyrogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InputMediaAnimation,
     InputMediaAudio,
     InputMediaDocument,
@@ -235,6 +239,8 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "check_username",
     "set_username",
     "inline_send",
+    "bot_inline_send",
+    "bot_call",
     "raw_invoke",
 )
 
@@ -253,7 +259,68 @@ _BLOCKED_RAW_FUNCTIONS = frozenset(
 )
 
 _ALLOWED_METHOD_SET = frozenset(ALLOWED_METHODS)
+_BOT_ALLOWED_METHODS = frozenset(
+    {
+        "get_me",
+        "send_message",
+        "edit_message_text",
+        "edit_message_caption",
+        "edit_message_reply_markup",
+        "edit_inline_text",
+        "edit_inline_caption",
+        "edit_inline_reply_markup",
+        "delete_messages",
+        "answer_callback_query",
+        "answer_inline_query",
+        "set_my_commands",
+        "get_my_commands",
+        "send_photo",
+        "send_document",
+    }
+)
 _DEFAULT_STREAM_LIMIT = 100
+
+
+class InlineCardStore:
+    def __init__(self, max_items: int = 256) -> None:
+        self._max_items = max_items
+        self._cards: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+    def put(self, card: dict[str, Any]) -> str:
+        token = uuid4().hex[:12]
+        self._cards[token] = card
+        while len(self._cards) > self._max_items:
+            self._cards.popitem(last=False)
+        return token
+
+    def pop(self, token: str) -> dict[str, Any] | None:
+        return self._cards.pop(token, None)
+
+
+def build_inline_keyboard(rows: Any) -> InlineKeyboardMarkup:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("'buttons' must be a non-empty list of button rows")
+    keyboard: list[list[InlineKeyboardButton]] = []
+    for row in rows:
+        if not isinstance(row, list) or not row:
+            raise ValueError("Each button row must be a non-empty list")
+        btn_row: list[InlineKeyboardButton] = []
+        for item in row:
+            if not isinstance(item, Mapping):
+                raise ValueError("Each button must be a JSON object")
+            text = item.get("text")
+            if not isinstance(text, str) or not text:
+                raise ValueError("Each button requires non-empty 'text'")
+            url = item.get("url")
+            callback_data = item.get("callback_data")
+            if isinstance(url, str) and url:
+                btn_row.append(InlineKeyboardButton(text=text, url=url))
+            elif isinstance(callback_data, str) and callback_data:
+                btn_row.append(InlineKeyboardButton(text=text, callback_data=callback_data))
+            else:
+                raise ValueError("Each button requires 'url' or 'callback_data'")
+        keyboard.append(btn_row)
+    return InlineKeyboardMarkup(keyboard)
 _INPUT_MEDIA_MAP = {
     "photo": InputMediaPhoto,
     "video": InputMediaVideo,
@@ -371,6 +438,16 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
             "signature": "(chat_id: int | str, bot: str, query: str, index: int = 0, reply_to_message_id: int | None = None, message_thread_id: int | None = None, offset: str = '')",
             "doc": "Query an inline bot and immediately send the selected result.",
         }
+    if name == "bot_inline_send":
+        return {
+            "signature": "(chat_id: int | str, text: str, buttons: list[list[dict]], title: str = 'Menu', description: str = '', reply_to_message_id: int | None = None, message_thread_id: int | None = None)",
+            "doc": "Send an interactive inline-button card as the user account via the companion bot.",
+        }
+    if name == "bot_call":
+        return {
+            "signature": "(method: str, kwargs: dict | None = None)",
+            "doc": "Invoke an allowlisted Bot API method on the companion bot.",
+        }
     fn = getattr(client, name, None)
     kurigram_fn = getattr(Client, name, None)
     target = fn if fn is not None else kurigram_fn
@@ -387,9 +464,19 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
 
 
 class MtprotoBridge:
-    def __init__(self, client: Any, socket_path: Path) -> None:
+    def __init__(
+        self,
+        client: Any,
+        socket_path: Path,
+        bot_client: Any = None,
+        bot_username: str | None = None,
+        card_store: InlineCardStore | None = None,
+    ) -> None:
         self._client = client
         self._socket_path = Path(socket_path)
+        self._bot_client = bot_client
+        self._bot_username = bot_username
+        self._card_store = card_store if card_store is not None else InlineCardStore()
         self._runner: web.AppRunner | None = None
 
     async def start(self) -> None:
@@ -447,6 +534,12 @@ class MtprotoBridge:
 
         if method == "inline_send":
             return await self._handle_inline_send(kwargs)
+
+        if method == "bot_inline_send":
+            return await self._handle_bot_inline_send(kwargs)
+
+        if method == "bot_call":
+            return await self._handle_bot_call(kwargs)
 
         if method == "raw_invoke":
             fn_name = kwargs.get("fn")
@@ -545,3 +638,73 @@ class MtprotoBridge:
             return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
 
         return web.json_response({"ok": True, "result": _serialize(sent)})
+
+    async def _handle_bot_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
+        if self._bot_client is None or not self._bot_username:
+            return web.json_response({"error": "Bot API is not configured (BOT_TOKEN unset)"}, status=503)
+
+        chat_id = kwargs.get("chat_id")
+        text = kwargs.get("text")
+        buttons = kwargs.get("buttons")
+        if chat_id is None or chat_id == "" or not isinstance(text, str) or not text:
+            return web.json_response({"error": "Missing or invalid 'chat_id' or 'text'"}, status=400)
+
+        try:
+            build_inline_keyboard(buttons)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+        card = {
+            "text": text,
+            "buttons": buttons,
+            "title": str(kwargs.get("title") or "Menu"),
+            "description": str(kwargs.get("description") or ""),
+        }
+        token = self._card_store.put(card)
+        inline_kwargs: dict[str, Any] = {
+            "chat_id": chat_id,
+            "bot": self._bot_username,
+            "query": f"__cc:{token}",
+        }
+        for opt_key in ("reply_to_message_id", "message_thread_id"):
+            if kwargs.get(opt_key) is not None:
+                inline_kwargs[opt_key] = kwargs[opt_key]
+        return await self._handle_inline_send(inline_kwargs)
+
+    async def _handle_bot_call(self, kwargs: dict[str, Any]) -> web.Response:
+        if self._bot_client is None:
+            return web.json_response({"error": "Bot API is not configured (BOT_TOKEN unset)"}, status=503)
+
+        bot_method = kwargs.get("method")
+        if not isinstance(bot_method, str) or not bot_method:
+            return web.json_response({"error": "Missing or invalid 'method'"}, status=400)
+        if bot_method not in _BOT_ALLOWED_METHODS:
+            return web.json_response({"error": f"Bot method '{bot_method}' is not allowed"}, status=403)
+
+        bot_kwargs = kwargs.get("kwargs")
+        if bot_kwargs is None:
+            bot_kwargs = {}
+        if not isinstance(bot_kwargs, dict):
+            return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
+
+        fn = getattr(self._bot_client, bot_method, None)
+        if not callable(fn):
+            return web.json_response({"error": f"Bot client does not implement '{bot_method}'"}, status=501)
+
+        call_kwargs = dict(bot_kwargs)
+        if isinstance(call_kwargs.get("reply_markup"), list):
+            try:
+                call_kwargs["reply_markup"] = build_inline_keyboard(call_kwargs["reply_markup"])
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+
+        try:
+            result = fn(**call_kwargs)
+            if inspect.isawaitable(result):
+                result = await result
+        except TypeError as exc:
+            return web.json_response({"error": f"TypeError: {exc}"}, status=400)
+        except Exception as exc:
+            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+
+        return web.json_response({"ok": True, "result": _serialize(result)})
