@@ -70,6 +70,10 @@ def setup(ctx):
 - `@ctx.on_callback(prefix="", allow_others=False)` — handles inline button callbacks before the LLM
 - Manage live from Telegram with `.modules`, `.load <name>`, `.unload <name>`, `.activate <name>`, `.deactivate <name>`, or from the agent via `cyclecall-tg`.
 
+## Agent Skill
+
+The bundled agent skill lives at [`skills/cyclecall-telegram/SKILL.md`](skills/cyclecall-telegram/SKILL.md). Link or copy `skills/cyclecall-telegram` into your agent's skills directory (for example `~/.gemini/config/skills/cyclecall-telegram`).
+
 ## Testing
 
 ```bash
