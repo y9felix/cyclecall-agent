@@ -613,3 +613,90 @@ async def test_bot_inline_send_and_bot_call(tmp_path):
                 assert resp.status == 403
     finally:
         await bridge.stop()
+
+
+async def test_bot_call_coerces_commands_empty_markup_and_validates_buttons(tmp_path):
+    class _UserClient:
+        pass
+
+    class _BotClient:
+        def __init__(self):
+            self.calls = []
+
+        async def set_bot_commands(self, **kwargs):
+            self.calls.append(("set_bot_commands", kwargs))
+            return True
+
+        async def edit_inline_reply_markup(self, **kwargs):
+            self.calls.append(("edit_inline_reply_markup", kwargs))
+            return True
+
+    bot_client = _BotClient()
+    sock = tmp_path / "bot2.sock"
+    bridge = MtprotoBridge(
+        client=_UserClient(),
+        socket_path=sock,
+        bot_client=bot_client,
+        bot_username="helper_bot",
+    )
+    await bridge.start()
+    try:
+        connector = aiohttp.UnixConnector(path=str(sock))
+        async with aiohttp.ClientSession(connector=connector) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "bot_call",
+                    "kwargs": {
+                        "method": "set_bot_commands",
+                        "kwargs": {"commands": [{"command": "ping", "description": "Check"}]},
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                cmds = bot_client.calls[-1][1]["commands"]
+                assert isinstance(cmds[0], types.BotCommand)
+                assert cmds[0].command == "ping"
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "bot_call",
+                    "kwargs": {
+                        "method": "edit_inline_reply_markup",
+                        "kwargs": {"inline_message_id": "im-1", "reply_markup": []},
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                rm = bot_client.calls[-1][1]["reply_markup"]
+                assert isinstance(rm, types.InlineKeyboardMarkup)
+                assert rm.inline_keyboard == []
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "bot_inline_send",
+                    "kwargs": {
+                        "chat_id": 1,
+                        "text": "hi",
+                        "buttons": [[{"text": "Both", "url": "https://a.com", "callback_data": "x"}]],
+                    },
+                },
+            ) as resp:
+                assert resp.status == 400
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "bot_inline_send",
+                    "kwargs": {
+                        "chat_id": 1,
+                        "text": "hi",
+                        "buttons": [[{"text": "Long", "callback_data": "a" * 65}]],
+                    },
+                },
+            ) as resp:
+                assert resp.status == 400
+    finally:
+        await bridge.stop()

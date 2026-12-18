@@ -439,12 +439,18 @@ class CyclecallDaemon:
         from_user = getattr(callback_query, "from_user", None)
         uid = getattr(from_user, "id", None)
         if uid != self.config.allowed_user_id:
-            await bot_client.answer_callback_query(callback_query.id, text="Not allowed", show_alert=True)
+            try:
+                await bot_client.answer_callback_query(callback_query.id, text="Not allowed", show_alert=True)
+            except Exception:
+                logger.warning("answer_callback_query failed for unauthorized user")
             return
 
-        await bot_client.answer_callback_query(callback_query.id, text="", show_alert=False)
         data = getattr(callback_query, "data", None)
         if not data:
+            try:
+                await bot_client.answer_callback_query(callback_query.id, text="", show_alert=False)
+            except Exception:
+                logger.warning("answer_callback_query failed")
             return
 
         msg = getattr(callback_query, "message", None)
@@ -455,6 +461,7 @@ class CyclecallDaemon:
 
         lines = [
             f"Callback button clicked: {data}",
+            "Respond via `bot_call` (`answer_callback_query`, `edit_inline_text`, or `edit_message_text`) rather than plain text.",
             "",
             "Telegram context:",
             f"- callback_query_id: {callback_query.id}",
@@ -473,10 +480,17 @@ class CyclecallDaemon:
             conversation_id = self.store.get_chat_conversation_id(chat_id) if isinstance(chat_id, int) else None
             try:
                 result = await self.runner.run_turn(prompt="\n".join(lines), conversation_id=conversation_id)
+                if result.status != "SUCCESS":
+                    logger.warning("callback run_turn status=%s error=%s", result.status, result.error)
                 if isinstance(chat_id, int) and result.conversation_id:
                     self.store.save_chat_conversation_id(chat_id, result.conversation_id)
             except Exception:
                 logger.exception("callback run_turn failed")
+            finally:
+                try:
+                    await bot_client.answer_callback_query(callback_query.id, text="", show_alert=False)
+                except Exception:
+                    pass
 
 
 async def run_daemon(config: Config) -> None:
@@ -508,29 +522,48 @@ async def run_daemon(config: Config) -> None:
         bot_client.add_handler(InlineQueryHandler(daemon.handle_inline_query))
         bot_client.add_handler(CallbackQueryHandler(daemon.handle_callback_query))
 
-    await runner.start()
-    await client.start()
-    if bot_client is not None:
-        await bot_client.start()
-        bot_me = await bot_client.get_me()
-        bot_username = getattr(bot_me, "username", None)
-
-    bridge = MtprotoBridge(
-        client=client,
-        socket_path=config.socket_path,
-        bot_client=bot_client,
-        bot_username=bot_username,
-        card_store=card_store,
-    )
+    bridge: MtprotoBridge | None = None
+    client_started = False
+    bot_started = False
     try:
+        await runner.start()
+        await client.start()
+        client_started = True
+        if bot_client is not None:
+            await bot_client.start()
+            bot_started = True
+            bot_me = await bot_client.get_me()
+            bot_username = getattr(bot_me, "username", None)
+
+        bridge = MtprotoBridge(
+            client=client,
+            socket_path=config.socket_path,
+            bot_client=bot_client,
+            bot_username=bot_username,
+            card_store=card_store,
+        )
         await bridge.start()
         await idle()
     finally:
-        await bridge.stop()
-        if bot_client is not None:
-            await bot_client.stop()
-        await client.stop()
-        await runner.stop()
+        if bridge is not None:
+            try:
+                await bridge.stop()
+            except Exception:
+                logger.exception("bridge stop failed")
+        if bot_client is not None and bot_started:
+            try:
+                await bot_client.stop()
+            except Exception:
+                logger.exception("bot_client stop failed")
+        if client_started:
+            try:
+                await client.stop()
+            except Exception:
+                logger.exception("client stop failed")
+        try:
+            await runner.stop()
+        except Exception:
+            logger.exception("runner stop failed")
 
 
 def main() -> None:

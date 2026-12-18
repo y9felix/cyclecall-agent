@@ -14,6 +14,7 @@ from uuid import uuid4
 from aiohttp import web
 from pyrogram import Client, raw
 from pyrogram.types import (
+    BotCommand,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     InputMediaAnimation,
@@ -271,9 +272,9 @@ _BOT_ALLOWED_METHODS = frozenset(
         "edit_inline_reply_markup",
         "delete_messages",
         "answer_callback_query",
-        "answer_inline_query",
-        "set_my_commands",
-        "get_my_commands",
+        "set_bot_commands",
+        "get_bot_commands",
+        "delete_bot_commands",
         "send_photo",
         "send_document",
     }
@@ -313,9 +314,15 @@ def build_inline_keyboard(rows: Any) -> InlineKeyboardMarkup:
                 raise ValueError("Each button requires non-empty 'text'")
             url = item.get("url")
             callback_data = item.get("callback_data")
-            if isinstance(url, str) and url:
+            has_url = isinstance(url, str) and bool(url)
+            has_cb = isinstance(callback_data, str) and bool(callback_data)
+            if has_url and has_cb:
+                raise ValueError("Button cannot specify both 'url' and 'callback_data'")
+            if has_url:
                 btn_row.append(InlineKeyboardButton(text=text, url=url))
-            elif isinstance(callback_data, str) and callback_data:
+            elif has_cb:
+                if len(callback_data.encode("utf-8")) > 64:
+                    raise ValueError("'callback_data' must be at most 64 bytes")
                 btn_row.append(InlineKeyboardButton(text=text, callback_data=callback_data))
             else:
                 raise ValueError("Each button requires 'url' or 'callback_data'")
@@ -444,9 +451,10 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
             "doc": "Send an interactive inline-button card as the user account via the companion bot.",
         }
     if name == "bot_call":
+        allowed_list = ", ".join(sorted(_BOT_ALLOWED_METHODS))
         return {
             "signature": "(method: str, kwargs: dict | None = None)",
-            "doc": "Invoke an allowlisted Bot API method on the companion bot.",
+            "doc": f"Invoke an allowlisted Bot API method ({allowed_list}).",
         }
     fn = getattr(client, name, None)
     kurigram_fn = getattr(Client, name, None)
@@ -692,11 +700,39 @@ class MtprotoBridge:
             return web.json_response({"error": f"Bot client does not implement '{bot_method}'"}, status=501)
 
         call_kwargs = dict(bot_kwargs)
-        if isinstance(call_kwargs.get("reply_markup"), list):
-            try:
-                call_kwargs["reply_markup"] = build_inline_keyboard(call_kwargs["reply_markup"])
-            except ValueError as exc:
-                return web.json_response({"error": str(exc)}, status=400)
+        if "reply_markup" in call_kwargs and call_kwargs["reply_markup"] is not None:
+            rm = call_kwargs["reply_markup"]
+            if rm == []:
+                call_kwargs["reply_markup"] = InlineKeyboardMarkup([])
+            elif isinstance(rm, list):
+                try:
+                    call_kwargs["reply_markup"] = build_inline_keyboard(rm)
+                except ValueError as exc:
+                    return web.json_response({"error": str(exc)}, status=400)
+            elif isinstance(rm, Mapping):
+                rows = rm.get("inline_keyboard")
+                if rows == []:
+                    call_kwargs["reply_markup"] = InlineKeyboardMarkup([])
+                elif isinstance(rows, list):
+                    try:
+                        call_kwargs["reply_markup"] = build_inline_keyboard(rows)
+                    except ValueError as exc:
+                        return web.json_response({"error": str(exc)}, status=400)
+                else:
+                    return web.json_response({"error": "Invalid 'reply_markup' dict"}, status=400)
+            elif not isinstance(rm, InlineKeyboardMarkup):
+                return web.json_response({"error": "Invalid 'reply_markup'"}, status=400)
+
+        if bot_method == "set_bot_commands" and isinstance(call_kwargs.get("commands"), list):
+            coerced_cmds: list[BotCommand] = []
+            for cmd in call_kwargs["commands"]:
+                if isinstance(cmd, BotCommand):
+                    coerced_cmds.append(cmd)
+                elif isinstance(cmd, Mapping) and isinstance(cmd.get("command"), str) and isinstance(cmd.get("description"), str):
+                    coerced_cmds.append(BotCommand(command=cmd["command"], description=cmd["description"]))
+                else:
+                    return web.json_response({"error": "Each command requires 'command' and 'description'"}, status=400)
+            call_kwargs["commands"] = coerced_cmds
 
         try:
             result = fn(**call_kwargs)
