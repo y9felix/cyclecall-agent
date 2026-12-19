@@ -323,3 +323,73 @@ def test_parses_clear_command_from_allowed_user_only():
     assert prefixed.prompt == "/clear"
 
     assert parse_trigger(_msg(message_id=314, from_user=allowed, text="/clear extra")) is None
+
+
+def test_matches_any_allowed_message_in_private_chat_only():
+    allowed = SimpleNamespace(id=6323172, username="felix")
+    other = SimpleNamespace(id=999999, username="stranger")
+
+    dm_enum = SimpleNamespace(
+        id=400,
+        chat=SimpleNamespace(id=6323172, type=SimpleNamespace(name="PRIVATE")),
+        from_user=allowed,
+        text="просто сообщение",
+        caption=None,
+        message_thread_id=None,
+        reply_to_message=None,
+        reply_to_message_id=None,
+        outgoing=False,
+    )
+    dm_str = SimpleNamespace(
+        id=401,
+        chat=SimpleNamespace(id=6323172, type="private"),
+        from_user=allowed,
+        text="hello",
+        caption=None,
+        message_thread_id=None,
+        reply_to_message=None,
+        reply_to_message_id=None,
+        outgoing=False,
+    )
+    dm_other = SimpleNamespace(
+        id=402,
+        chat=SimpleNamespace(id=6323172, type="private"),
+        from_user=other,
+        text="hi",
+        caption=None,
+        message_thread_id=None,
+        reply_to_message=None,
+        reply_to_message_id=None,
+        outgoing=False,
+    )
+    dm_service = SimpleNamespace(
+        id=403,
+        chat=SimpleNamespace(id=6323172, type="private"),
+        from_user=allowed,
+        service=True,
+        text=None,
+        caption=None,
+        message_thread_id=None,
+        reply_to_message=None,
+        reply_to_message_id=None,
+        outgoing=False,
+    )
+    group_plain = SimpleNamespace(
+        id=404,
+        chat=SimpleNamespace(id=-100123, type=SimpleNamespace(name="SUPERGROUP")),
+        from_user=allowed,
+        text="just chatting",
+        caption=None,
+        message_thread_id=None,
+        reply_to_message=None,
+        reply_to_message_id=None,
+        outgoing=False,
+    )
+
+    t1 = parse_trigger(dm_enum)
+    t2 = parse_trigger(dm_str)
+    assert t1 is not None and t1.prompt == "просто сообщение"
+    assert t2 is not None and t2.prompt == "hello"
+    assert parse_trigger(dm_other) is None
+    assert parse_trigger(dm_service) is None
+    assert parse_trigger(group_plain) is None

@@ -81,12 +81,22 @@ def _extract_reply_context(reply_msg: Any, fallback_chat_id: int) -> ReplyContex
     )
 
 
+def _is_private_chat(chat: Any) -> bool:
+    chat_type = getattr(chat, "type", None)
+    if chat_type is None:
+        return False
+    name = getattr(chat_type, "name", None)
+    if isinstance(name, str):
+        return name.upper() == "PRIVATE"
+    return str(chat_type).lower().endswith("private")
+
+
 def parse_trigger(
     message: Any,
     allowed_user_id: int = DEFAULT_ALLOWED_USER_ID,
     self_user_id: int = DEFAULT_SELF_USER_ID,
 ) -> TriggeredMessage | None:
-    if getattr(message, "outgoing", False):
+    if getattr(message, "outgoing", False) or getattr(message, "service", False):
         return None
 
     from_user = getattr(message, "from_user", None)
@@ -133,7 +143,9 @@ def parse_trigger(
         )
     )
 
-    if match is None and not is_reply_to_self:
+    is_private = _is_private_chat(chat)
+
+    if match is None and not is_reply_to_self and not is_private:
         return None
 
     if match is not None:
