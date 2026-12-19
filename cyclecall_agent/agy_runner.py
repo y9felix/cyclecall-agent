@@ -1,5 +1,4 @@
 import asyncio
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 import json
 import logging
@@ -61,7 +60,7 @@ class AgyRunner:
         self._stderr_task: asyncio.Task[bytes] | None = None
         self._next_id = 1
         self._pending: dict[int, asyncio.Future[dict[str, Any]]] = {}
-        self._session_queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        self._session_chunks: dict[str, list[str]] = {}
         self._loaded_sessions: set[str] = set()
         self._warm_session_id: str | None = None
         self._prewarm_task: asyncio.Task[None] | None = None
@@ -173,10 +172,17 @@ class AgyRunner:
                 if isinstance(params, dict):
                     sid = params.get("sessionId")
                     update = params.get("update")
-                    if isinstance(sid, str) and isinstance(update, dict):
-                        queue = self._session_queues.get(sid)
-                        if queue is not None:
-                            await queue.put(update)
+                    if (
+                        isinstance(sid, str)
+                        and isinstance(update, dict)
+                        and update.get("sessionUpdate") == "agent_message_chunk"
+                    ):
+                        content = update.get("content")
+                        delta = content.get("text") if isinstance(content, dict) else None
+                        if isinstance(delta, str) and delta:
+                            chunks = self._session_chunks.get(sid)
+                            if chunks is not None:
+                                chunks.append(delta)
 
         for fut in self._pending.values():
             if not fut.done():
@@ -290,19 +296,17 @@ class AgyRunner:
         self,
         prompt: str,
         conversation_id: str | None = None,
-        on_text: Callable[[str], Awaitable[None]] | None = None,
     ) -> AgyResult:
         if conversation_id is not None:
             lock = self._locks.setdefault(conversation_id, asyncio.Lock())
             async with lock:
-                return await self._execute_turn(prompt, conversation_id, on_text)
-        return await self._execute_turn(prompt, None, on_text)
+                return await self._execute_turn(prompt, conversation_id)
+        return await self._execute_turn(prompt, None)
 
     async def _execute_turn(
         self,
         prompt: str,
         conversation_id: str | None,
-        on_text: Callable[[str], Awaitable[None]] | None,
     ) -> AgyResult:
         try:
             sid = await self._ensure_session(conversation_id)
@@ -314,32 +318,8 @@ class AgyRunner:
                 error=str(exc),
             )
 
-        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self._session_queues[sid] = queue
         text_parts: list[str] = []
-        accumulated_text = ""
-        stop_consumer = asyncio.Event()
-
-        async def consume_updates() -> None:
-            nonlocal accumulated_text
-            while not stop_consumer.is_set() or not queue.empty():
-                try:
-                    update = await asyncio.wait_for(queue.get(), timeout=0.05)
-                except asyncio.TimeoutError:
-                    continue
-                if update.get("sessionUpdate") != "agent_message_chunk":
-                    continue
-                content = update.get("content")
-                if not isinstance(content, dict):
-                    continue
-                delta = content.get("text")
-                if isinstance(delta, str) and delta:
-                    text_parts.append(delta)
-                    accumulated_text = "".join(text_parts)
-                    if on_text is not None:
-                        await on_text(accumulated_text)
-
-        consumer_task = asyncio.create_task(consume_updates())
+        self._session_chunks[sid] = text_parts
         try:
             await self._rpc(
                 "session/prompt",
@@ -348,21 +328,17 @@ class AgyRunner:
                     "prompt": [{"type": "text", "text": _build_full_prompt(prompt)}],
                 },
             )
-            stop_consumer.set()
-            await consumer_task
             return AgyResult(
                 conversation_id=sid,
-                text=accumulated_text,
+                text="".join(text_parts),
                 status="SUCCESS",
             )
         except Exception as exc:
-            stop_consumer.set()
-            await consumer_task
             return AgyResult(
                 conversation_id=sid,
-                text=accumulated_text,
+                text="".join(text_parts),
                 status="ERROR",
                 error=str(exc),
             )
         finally:
-            self._session_queues.pop(sid, None)
+            self._session_chunks.pop(sid, None)

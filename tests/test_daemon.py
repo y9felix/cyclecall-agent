@@ -3,7 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
-from pyrogram.errors import FloodWait, MessageNotModified
+from pyrogram.errors import FloodWait
 
 from cyclecall_agent.agy_runner import AgyResult
 from cyclecall_agent.config import Config, DEFAULT_ALLOWED_USER_ID, DEFAULT_SELF_USER_ID
@@ -131,7 +131,7 @@ async def test_reacts_with_whale_and_handles_floodwait_on_send(tmp_path: Path):
     client = _FakeClient(send_side_effects=[FloodWait(value=0.01), None])
 
     class _Runner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             return AgyResult(conversation_id="conv-flood", text="final answer", status="SUCCESS")
 
     daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_Runner())
@@ -152,7 +152,7 @@ async def test_saves_new_and_resumed_conversation_mappings(tmp_path: Path):
     runner_calls: list[tuple[str, str | None]] = []
 
     class _FakeRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             runner_calls.append((prompt, conversation_id))
             return AgyResult(
                 conversation_id=conversation_id or "conv-123",
@@ -199,7 +199,7 @@ async def test_downloads_replied_media_and_passes_context(tmp_path: Path):
     captured_prompts: list[str] = []
 
     class _CaptureRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             captured_prompts.append(prompt)
             return AgyResult(conversation_id="conv-media", text="done", status="SUCCESS")
 
@@ -248,7 +248,7 @@ async def test_handles_non_downloadable_reply_media_value_error(tmp_path: Path):
     captured_prompts: list[str] = []
 
     class _CaptureRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             captured_prompts.append(prompt)
             return AgyResult(conversation_id="conv-web", text="ok", status="SUCCESS")
 
@@ -290,7 +290,7 @@ async def test_sends_error_when_run_turn_raises(tmp_path: Path):
     client = _FakeClient()
 
     class _FailingRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             raise RuntimeError("subprocess crashed")
 
     daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_FailingRunner())
@@ -309,7 +309,7 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     client = _FakeClient()
 
     class _SlowRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             await asyncio.sleep(0.05)
             return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
 
@@ -354,7 +354,7 @@ async def test_persists_conversation_across_rab_calls_and_resets_on_clear(tmp_pa
     counter = 0
 
     class _FakeRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             nonlocal counter
             runner_calls.append((prompt, conversation_id))
             if conversation_id is None:
@@ -385,7 +385,7 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     client = _FakeClient()
 
     class _SlowRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             await asyncio.sleep(0.05)
             return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
 
@@ -421,7 +421,7 @@ async def test_clear_on_empty_chat_replies_cleared(tmp_path: Path):
     client = _FakeClient()
 
     class _NoopRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             raise AssertionError("run_turn must not be called on /clear")
 
     daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner())
@@ -439,7 +439,7 @@ async def test_clear_does_not_get_overwritten_by_inflight_turn(tmp_path: Path):
     release_turn = asyncio.Event()
 
     class _SlowRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             turn_started.set()
             await release_turn.wait()
             return AgyResult(conversation_id="conv-stale", text="done", status="SUCCESS")
@@ -466,7 +466,7 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     client = _FakeClient()
 
     class _SlowRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             await asyncio.sleep(0.05)
             return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
 
@@ -525,7 +525,7 @@ async def test_includes_recent_chat_history_in_prompt(tmp_path: Path):
         def __init__(self):
             self.calls = []
 
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             self.calls.append({"prompt": prompt, "conversation_id": conversation_id})
             return AgyResult(conversation_id="conv-h", text="summary", status="SUCCESS")
 
@@ -558,7 +558,7 @@ async def test_recent_chat_history_failure_degrades_gracefully(tmp_path: Path):
         def __init__(self):
             self.calls = []
 
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             self.calls.append({"prompt": prompt})
             return AgyResult(conversation_id="conv-err", text="ok", status="SUCCESS")
 
@@ -589,7 +589,7 @@ async def test_inline_query_handler_authorizes_and_renders_card(tmp_path: Path):
     )
 
     class _NoopRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             raise AssertionError("should not run")
 
     class _FakeBotClient:
@@ -622,7 +622,7 @@ async def test_callback_query_handler_enforces_allowed_user_and_routes_turn(tmp_
         def __init__(self):
             self.calls = []
 
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             self.calls.append({"prompt": prompt, "conversation_id": conversation_id})
             return AgyResult(conversation_id="conv-cb", text="handled", status="SUCCESS")
 
@@ -681,7 +681,7 @@ async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp
     client = _FakeClient()
 
     class _FailIfCalledRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             raise AssertionError("runner should not be called for module command/callback")
 
     class _FakeBot:
@@ -720,7 +720,7 @@ async def test_daemon_allows_allow_others_module_callback(tmp_path: Path):
     client = _FakeClient()
 
     class _NoopRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             raise AssertionError("runner should not run")
 
     class _FakeBot:
@@ -756,7 +756,7 @@ async def test_over_entity_or_char_limit_sends_markdown_document(tmp_path: Path)
     many_entities_text = "\n".join(f"- **item {i}:** `val{i}`" for i in range(60))
 
     class _Runner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None, on_text=None) -> AgyResult:
+        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
             return AgyResult(conversation_id="conv-md", text=many_entities_text, status="SUCCESS")
 
     client = _DocClient()

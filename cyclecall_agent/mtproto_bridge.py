@@ -491,6 +491,46 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
     return {"signature": str(sig), "doc": summary}
 
 
+def _ok(result: Any) -> web.Response:
+    return web.json_response({"ok": True, "result": _serialize(result)})
+
+
+def _err(message: str, status: int = 400) -> web.Response:
+    return web.json_response({"error": message}, status=status)
+
+
+async def _run_json(coro: Any) -> web.Response:
+    try:
+        return _ok(await coro)
+    except TypeError as exc:
+        return _err(f"TypeError: {exc}", 400)
+    except Exception as exc:
+        return _err(f"{type(exc).__name__}: {exc}", 500)
+
+
+def _coerce_reply_markup(rm: Any) -> InlineKeyboardMarkup:
+    if rm == []:
+        return InlineKeyboardMarkup([])
+    if isinstance(rm, list):
+        return build_inline_keyboard(rm)
+    if isinstance(rm, Mapping):
+        rows = rm.get("inline_keyboard")
+        if rows == []:
+            return InlineKeyboardMarkup([])
+        if isinstance(rows, list):
+            return build_inline_keyboard(rows)
+        raise ValueError("Invalid 'reply_markup' dict")
+    if isinstance(rm, InlineKeyboardMarkup):
+        return rm
+    raise ValueError("Invalid 'reply_markup'")
+
+
+def _copy_opt_keys(src: Mapping[str, Any], dst: dict[str, Any]) -> None:
+    for opt_key in ("reply_to_message_id", "message_thread_id"):
+        if src.get(opt_key) is not None:
+            dst[opt_key] = src[opt_key]
+
+
 class MtprotoBridge:
     def __init__(
         self,
@@ -544,71 +584,41 @@ class MtprotoBridge:
         try:
             payload = await request.json()
         except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
+            return _err("Invalid JSON body")
 
         if not isinstance(payload, dict):
-            return web.json_response({"error": "Request body must be a JSON object"}, status=400)
+            return _err("Request body must be a JSON object")
 
         method = payload.get("method")
         if not isinstance(method, str) or not method:
-            return web.json_response({"error": "Missing or invalid 'method'"}, status=400)
+            return _err("Missing or invalid 'method'")
 
         if method not in _ALLOWED_METHOD_SET:
-            return web.json_response({"error": f"Method '{method}' is not allowed"}, status=403)
+            return _err(f"Method '{method}' is not allowed", 403)
 
         kwargs = payload.get("kwargs")
         if kwargs is None:
             kwargs = {}
         if not isinstance(kwargs, dict):
-            return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
+            return _err("'kwargs' must be a JSON object")
 
         if method == "inline_send":
             return await self._handle_inline_send(kwargs)
-
         if method == "bot_inline_send":
             return await self._handle_bot_inline_send(kwargs)
-
         if method == "bot_call":
             return await self._handle_bot_call(kwargs)
-
         if method in {"module_list", "module_load", "module_unload", "module_activate", "module_deactivate"}:
             return await self._handle_module_method(method, kwargs)
-
         if method == "raw_invoke":
-            fn_name = kwargs.get("fn")
-            if not isinstance(fn_name, str) or not fn_name:
-                return web.json_response({"error": "Missing or invalid 'fn'"}, status=400)
-            if _is_raw_blocked(fn_name):
-                return web.json_response({"error": f"Raw function '{fn_name}' is not allowed"}, status=403)
-            tl_cls = _resolve_raw_function(fn_name)
-            if tl_cls is None:
-                return web.json_response({"error": f"Unknown raw function '{fn_name}'"}, status=400)
-            tl_kwargs = kwargs.get("kwargs")
-            if tl_kwargs is None:
-                tl_kwargs = {}
-            if not isinstance(tl_kwargs, dict):
-                return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
-            try:
-                resolved_kwargs = dict(tl_kwargs)
-                if isinstance(resolved_kwargs.get("peer"), (int, str)) and not isinstance(resolved_kwargs.get("peer"), bool):
-                    resolved_kwargs["peer"] = await self._client.resolve_peer(resolved_kwargs["peer"])
-                if isinstance(resolved_kwargs.get("schedule_date"), str):
-                    resolved_kwargs["schedule_date"] = int(_coerce_datetime(resolved_kwargs["schedule_date"]).timestamp())
-                tl_obj = tl_cls(**resolved_kwargs)
-                result = await self._client.invoke(tl_obj)
-            except TypeError as exc:
-                return web.json_response({"error": f"TypeError: {exc}"}, status=400)
-            except Exception as exc:
-                return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
-            return web.json_response({"ok": True, "result": _serialize(result)})
+            return await self._handle_raw_invoke(kwargs)
 
         fn = getattr(self._client, method, None)
         if not callable(fn):
-            return web.json_response({"error": f"Client does not implement '{method}'"}, status=501)
+            return _err(f"Client does not implement '{method}'", 501)
 
-        try:
-            call_kwargs = _coerce_kwargs(method, kwargs)
-            result = fn(**call_kwargs)
+        async def _exec() -> Any:
+            result = fn(**_coerce_kwargs(method, kwargs))
             if inspect.isawaitable(result):
                 result = await result
             if inspect.isasyncgen(result) or hasattr(result, "__aiter__"):
@@ -628,130 +638,122 @@ class MtprotoBridge:
                     aclose = getattr(result, "aclose", None)
                     if callable(aclose):
                         await aclose()
-                result = items
-        except TypeError as exc:
-            return web.json_response({"error": f"TypeError: {exc}"}, status=400)
-        except Exception as exc:
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+                return items
+            return result
 
-        return web.json_response({"ok": True, "result": _serialize(result)})
+        return await _run_json(_exec())
+
+    async def _handle_raw_invoke(self, kwargs: dict[str, Any]) -> web.Response:
+        fn_name = kwargs.get("fn")
+        if not isinstance(fn_name, str) or not fn_name:
+            return _err("Missing or invalid 'fn'")
+        if _is_raw_blocked(fn_name):
+            return _err(f"Raw function '{fn_name}' is not allowed", 403)
+        tl_cls = _resolve_raw_function(fn_name)
+        if tl_cls is None:
+            return _err(f"Unknown raw function '{fn_name}'")
+        tl_kwargs = kwargs.get("kwargs")
+        if tl_kwargs is None:
+            tl_kwargs = {}
+        if not isinstance(tl_kwargs, dict):
+            return _err("'kwargs' must be a JSON object")
+
+        async def _exec() -> Any:
+            resolved_kwargs = dict(tl_kwargs)
+            if isinstance(resolved_kwargs.get("peer"), (int, str)) and not isinstance(resolved_kwargs.get("peer"), bool):
+                resolved_kwargs["peer"] = await self._client.resolve_peer(resolved_kwargs["peer"])
+            if isinstance(resolved_kwargs.get("schedule_date"), str):
+                resolved_kwargs["schedule_date"] = int(_coerce_datetime(resolved_kwargs["schedule_date"]).timestamp())
+            return await self._client.invoke(tl_cls(**resolved_kwargs))
+
+        return await _run_json(_exec())
 
     async def _handle_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
         chat_id = kwargs.get("chat_id")
         bot = kwargs.get("bot")
         query = kwargs.get("query")
         if chat_id is None or not isinstance(bot, str) or not bot or not isinstance(query, str):
-            return web.json_response({"error": "Missing or invalid 'chat_id', 'bot', or 'query'"}, status=400)
+            return _err("Missing or invalid 'chat_id', 'bot', or 'query'")
 
         index = kwargs.get("index", 0)
         if not isinstance(index, int) or isinstance(index, bool) or index < 0:
-            return web.json_response({"error": "'index' must be a non-negative integer"}, status=400)
+            return _err("'index' must be a non-negative integer")
 
         offset = kwargs.get("offset", "")
         if not isinstance(offset, str):
-            return web.json_response({"error": "'offset' must be a string"}, status=400)
+            return _err("'offset' must be a string")
 
         try:
             inline_res = await self._client.get_inline_bot_results(bot=bot, query=query, offset=offset)
             results = inline_res.get("results") if isinstance(inline_res, Mapping) else getattr(inline_res, "results", None)
             if not results:
-                return web.json_response({"error": "No inline results"}, status=404)
+                return _err("No inline results", 404)
             if index >= len(results):
-                return web.json_response({"error": f"Result index {index} out of range"}, status=400)
+                return _err(f"Result index {index} out of range")
             chosen = results[index]
             query_id = inline_res.get("query_id") if isinstance(inline_res, Mapping) else getattr(inline_res, "query_id", None)
             result_id = chosen.get("id") if isinstance(chosen, Mapping) else getattr(chosen, "id", None)
-            send_kwargs: dict[str, Any] = {
-                "chat_id": chat_id,
-                "query_id": query_id,
-                "result_id": result_id,
-            }
-            for opt_key in ("reply_to_message_id", "message_thread_id"):
-                if kwargs.get(opt_key) is not None:
-                    send_kwargs[opt_key] = kwargs[opt_key]
-            sent = await self._client.send_inline_bot_result(**send_kwargs)
+            send_kwargs: dict[str, Any] = {"chat_id": chat_id, "query_id": query_id, "result_id": result_id}
+            _copy_opt_keys(kwargs, send_kwargs)
+            return _ok(await self._client.send_inline_bot_result(**send_kwargs))
         except TypeError as exc:
-            return web.json_response({"error": f"TypeError: {exc}"}, status=400)
+            return _err(f"TypeError: {exc}")
         except Exception as exc:
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
-
-        return web.json_response({"ok": True, "result": _serialize(sent)})
+            return _err(f"{type(exc).__name__}: {exc}", 500)
 
     async def _handle_bot_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
         if self._bot_client is None or not self._bot_username:
-            return web.json_response({"error": "Bot API is not configured (BOT_TOKEN unset)"}, status=503)
+            return _err("Bot API is not configured (BOT_TOKEN unset)", 503)
 
         chat_id = kwargs.get("chat_id")
         text = kwargs.get("text")
         buttons = kwargs.get("buttons")
         if chat_id is None or chat_id == "" or not isinstance(text, str) or not text:
-            return web.json_response({"error": "Missing or invalid 'chat_id' or 'text'"}, status=400)
+            return _err("Missing or invalid 'chat_id' or 'text'")
 
         try:
             build_inline_keyboard(buttons)
         except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+            return _err(str(exc))
 
-        card = {
-            "text": text,
-            "buttons": buttons,
-            "title": str(kwargs.get("title") or "Menu"),
-            "description": str(kwargs.get("description") or ""),
-        }
-        token = self._card_store.put(card)
-        inline_kwargs: dict[str, Any] = {
-            "chat_id": chat_id,
-            "bot": self._bot_username,
-            "query": f"__cc:{token}",
-        }
-        for opt_key in ("reply_to_message_id", "message_thread_id"):
-            if kwargs.get(opt_key) is not None:
-                inline_kwargs[opt_key] = kwargs[opt_key]
+        token = self._card_store.put(
+            {
+                "text": text,
+                "buttons": buttons,
+                "title": str(kwargs.get("title") or "Menu"),
+                "description": str(kwargs.get("description") or ""),
+            }
+        )
+        inline_kwargs: dict[str, Any] = {"chat_id": chat_id, "bot": self._bot_username, "query": f"__cc:{token}"}
+        _copy_opt_keys(kwargs, inline_kwargs)
         return await self._handle_inline_send(inline_kwargs)
 
     async def _handle_bot_call(self, kwargs: dict[str, Any]) -> web.Response:
         if self._bot_client is None:
-            return web.json_response({"error": "Bot API is not configured (BOT_TOKEN unset)"}, status=503)
+            return _err("Bot API is not configured (BOT_TOKEN unset)", 503)
 
         bot_method = kwargs.get("method")
         if not isinstance(bot_method, str) or not bot_method:
-            return web.json_response({"error": "Missing or invalid 'method'"}, status=400)
+            return _err("Missing or invalid 'method'")
         if bot_method not in _BOT_ALLOWED_METHODS:
-            return web.json_response({"error": f"Bot method '{bot_method}' is not allowed"}, status=403)
+            return _err(f"Bot method '{bot_method}' is not allowed", 403)
 
         bot_kwargs = kwargs.get("kwargs")
         if bot_kwargs is None:
             bot_kwargs = {}
         if not isinstance(bot_kwargs, dict):
-            return web.json_response({"error": "'kwargs' must be a JSON object"}, status=400)
+            return _err("'kwargs' must be a JSON object")
 
         fn = getattr(self._bot_client, bot_method, None)
         if not callable(fn):
-            return web.json_response({"error": f"Bot client does not implement '{bot_method}'"}, status=501)
+            return _err(f"Bot client does not implement '{bot_method}'", 501)
 
         call_kwargs = dict(bot_kwargs)
-        if "reply_markup" in call_kwargs and call_kwargs["reply_markup"] is not None:
-            rm = call_kwargs["reply_markup"]
-            if rm == []:
-                call_kwargs["reply_markup"] = InlineKeyboardMarkup([])
-            elif isinstance(rm, list):
-                try:
-                    call_kwargs["reply_markup"] = build_inline_keyboard(rm)
-                except ValueError as exc:
-                    return web.json_response({"error": str(exc)}, status=400)
-            elif isinstance(rm, Mapping):
-                rows = rm.get("inline_keyboard")
-                if rows == []:
-                    call_kwargs["reply_markup"] = InlineKeyboardMarkup([])
-                elif isinstance(rows, list):
-                    try:
-                        call_kwargs["reply_markup"] = build_inline_keyboard(rows)
-                    except ValueError as exc:
-                        return web.json_response({"error": str(exc)}, status=400)
-                else:
-                    return web.json_response({"error": "Invalid 'reply_markup' dict"}, status=400)
-            elif not isinstance(rm, InlineKeyboardMarkup):
-                return web.json_response({"error": "Invalid 'reply_markup'"}, status=400)
+        if call_kwargs.get("reply_markup") is not None:
+            try:
+                call_kwargs["reply_markup"] = _coerce_reply_markup(call_kwargs["reply_markup"])
+            except ValueError as exc:
+                return _err(str(exc))
 
         if bot_method == "set_bot_commands" and isinstance(call_kwargs.get("commands"), list):
             coerced_cmds: list[BotCommand] = []
@@ -761,36 +763,29 @@ class MtprotoBridge:
                 elif isinstance(cmd, Mapping) and isinstance(cmd.get("command"), str) and isinstance(cmd.get("description"), str):
                     coerced_cmds.append(BotCommand(command=cmd["command"], description=cmd["description"]))
                 else:
-                    return web.json_response({"error": "Each command requires 'command' and 'description'"}, status=400)
+                    return _err("Each command requires 'command' and 'description'")
             call_kwargs["commands"] = coerced_cmds
 
-        try:
+        async def _exec() -> Any:
             result = fn(**call_kwargs)
-            if inspect.isawaitable(result):
-                result = await result
-        except TypeError as exc:
-            return web.json_response({"error": f"TypeError: {exc}"}, status=400)
-        except Exception as exc:
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            return await result if inspect.isawaitable(result) else result
 
-        return web.json_response({"ok": True, "result": _serialize(result)})
+        return await _run_json(_exec())
 
     async def _handle_module_method(self, method: str, kwargs: dict[str, Any]) -> web.Response:
         if self._module_manager is None:
-            return web.json_response({"error": "ModuleManager is not configured"}, status=503)
+            return _err("ModuleManager is not configured", 503)
         try:
             if method == "module_list":
-                return web.json_response({"ok": True, "result": self._module_manager.list_modules()})
+                return _ok(self._module_manager.list_modules())
             name = kwargs.get("name")
             if not isinstance(name, str) or not name:
-                return web.json_response({"error": "Missing or invalid 'name'"}, status=400)
+                return _err("Missing or invalid 'name'")
             action = method.removeprefix("module_")
-            fn = getattr(self._module_manager, action)
-            result = await fn(name)
-            return web.json_response({"ok": True, "result": result})
+            return _ok(await getattr(self._module_manager, action)(name))
         except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+            return _err(str(exc))
         except (FileNotFoundError, KeyError) as exc:
-            return web.json_response({"error": str(exc)}, status=404)
+            return _err(str(exc), 404)
         except Exception as exc:
-            return web.json_response({"error": f"{type(exc).__name__}: {exc}"}, status=500)
+            return _err(f"{type(exc).__name__}: {exc}", 500)

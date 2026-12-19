@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import importlib.util
 import inspect
@@ -32,6 +32,13 @@ def _validate_command_name(name: str) -> str:
     if not isinstance(name, str) or not _CMD_NAME_RE.match(name):
         raise ValueError(f"Invalid command name: {name!r}")
     return name.lower()
+
+
+async def _maybe_await(fn: Callable[..., Any], *args: Any) -> Any:
+    res = fn(*args)
+    if inspect.isawaitable(res):
+        return await res
+    return res
 
 
 @dataclass(frozen=True)
@@ -195,9 +202,7 @@ class ModuleManager:
         try:
             teardown = getattr(entry.module, "teardown", None)
             if callable(teardown) and entry.context is not None:
-                res = teardown(entry.context)
-                if inspect.isawaitable(res):
-                    await res
+                await _maybe_await(teardown, entry.context)
         except Exception:
             logger.exception("teardown failed in module '%s'", entry.name)
         finally:
@@ -219,9 +224,7 @@ class ModuleManager:
         setup = getattr(entry.module, "setup", None)
         if not callable(setup):
             raise ValueError(f"Module '{entry.name}' must define setup(ctx)")
-        res = setup(ctx)
-        if inspect.isawaitable(res):
-            await res
+        await _maybe_await(setup, ctx)
         entry.context = ctx
         entry.active = True
 
@@ -390,9 +393,7 @@ class ModuleManager:
     def _schedule_watcher(self, entry: _LoadedModule, watcher: _WatcherEntry, client: Any, message: Any) -> None:
         async def _runner() -> None:
             try:
-                res = watcher.handler(client, message)
-                if inspect.isawaitable(res):
-                    await res
+                await _maybe_await(watcher.handler, client, message)
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -427,9 +428,7 @@ class ModuleManager:
                         if not c_entry.allow_others and not is_owner:
                             continue
                         try:
-                            res = c_entry.handler(client, message, args)
-                            if inspect.isawaitable(res):
-                                await res
+                            await _maybe_await(c_entry.handler, client, message, args)
                         except Exception:
                             logger.exception("Command '.%s' failed in module '%s'", cmd, entry.name)
                         return True
@@ -459,9 +458,7 @@ class ModuleManager:
                 if not cb.allow_others and uid != self.config.allowed_user_id:
                     continue
                 try:
-                    res = cb.handler(bot_client, callback_query)
-                    if inspect.isawaitable(res):
-                        await res
+                    await _maybe_await(cb.handler, bot_client, callback_query)
                 except Exception:
                     logger.exception("Callback handler failed in module '%s'", entry.name)
                 return True

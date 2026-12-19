@@ -197,12 +197,8 @@ async def test_reuses_persistent_acp_process_and_streams_chunks(monkeypatch, tmp
     monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
 
     runner = AgyRunner(workspace_dir=tmp_path)
-    chunks: list[str] = []
 
-    async def on_text(text: str) -> None:
-        chunks.append(text)
-
-    res1 = await runner.run_turn("hi", on_text=on_text)
+    res1 = await runner.run_turn("hi")
     res2 = await runner.run_turn("follow up", conversation_id=res1.conversation_id)
     await runner.stop()
 
@@ -218,7 +214,6 @@ async def test_reuses_persistent_acp_process_and_streams_chunks(monkeypatch, tmp
     assert res1.status == "SUCCESS"
     assert res1.conversation_id == "sess-1"
     assert res1.text == "Hello world!"
-    assert chunks == ["Hello ", "Hello world!"]
     assert res2.conversation_id == "sess-1"
     methods = [r["method"] for r in proc.requests]
     assert methods.count("initialize") == 1
@@ -263,12 +258,12 @@ async def test_serializes_same_conversation_concurrent_turns(monkeypatch, tmp_pa
     max_active = 0
     orig_exec_turn = runner._execute_turn
 
-    async def tracked_exec(prompt, cid, on_text):
+    async def tracked_exec(prompt, cid):
         nonlocal active, max_active
         active += 1
         max_active = max(max_active, active)
         try:
-            return await orig_exec_turn(prompt, cid, on_text)
+            return await orig_exec_turn(prompt, cid)
         finally:
             active -= 1
 

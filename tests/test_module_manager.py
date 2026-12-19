@@ -238,7 +238,7 @@ async def test_activate_deactivate_missing_and_teardown_exception(tmp_path: Path
         await mgr.activate("missing")
     with pytest.raises(FileNotFoundError):
         await mgr.deactivate("missing")
-    assert store.list_module_states() == {}
+    assert store.get_module_active("missing") is None
 
     await mgr.load("bad_td")
     assert await mgr.dispatch_message(client, _msg(".2fa")) is True

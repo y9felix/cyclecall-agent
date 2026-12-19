@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from pyrogram import Client, idle
 from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
-from pyrogram.errors import FloodWait, MessageNotModified
+from pyrogram.errors import FloodWait
 from pyrogram.handlers import CallbackQueryHandler, InlineQueryHandler, MessageHandler
 from pyrogram.parser import Parser
 from pyrogram.types import (
@@ -189,45 +189,30 @@ async def _prepare_final_message(
     entities: list[MessageEntity] = []
     has_blockquote = False
     for ent in raw_entities:
-        ent_type = getattr(ent, "type", None)
         if isinstance(ent, MessageEntity):
-            if ent_type == MessageEntityType.PRE:
-                entities.append(
-                    MessageEntity(
-                        type=MessageEntityType.CODE,
-                        offset=ent.offset,
-                        length=ent.length,
-                    )
-                )
-            else:
-                if ent_type == MessageEntityType.BLOCKQUOTE:
-                    has_blockquote = True
-                entities.append(ent)
-            continue
-
-        cls_name = type(ent).__name__
-        if cls_name == "MessageEntityPre":
-            entities.append(
-                MessageEntity(
-                    type=MessageEntityType.CODE,
-                    offset=ent.offset,
-                    length=ent.length,
-                )
-            )
+            ent_type = ent.type
+            expandable = ent.expandable
+            url = ent.url
         else:
-            mapped_type = _raw_entity_to_type(cls_name)
-            if mapped_type is not None:
-                if mapped_type == MessageEntityType.BLOCKQUOTE:
-                    has_blockquote = True
-                entities.append(
-                    MessageEntity(
-                        type=mapped_type,
-                        offset=ent.offset,
-                        length=ent.length,
-                        expandable=getattr(ent, "collapsed", None),
-                        url=getattr(ent, "url", None),
-                    )
-                )
+            cls_name = type(ent).__name__
+            ent_type = MessageEntityType.PRE if cls_name == "MessageEntityPre" else _raw_entity_to_type(cls_name)
+            if ent_type is None:
+                continue
+            expandable = getattr(ent, "collapsed", None)
+            url = getattr(ent, "url", None)
+
+        if ent_type == MessageEntityType.PRE:
+            entities.append(MessageEntity(type=MessageEntityType.CODE, offset=ent.offset, length=ent.length))
+        elif isinstance(ent, MessageEntity):
+            if ent_type == MessageEntityType.BLOCKQUOTE:
+                has_blockquote = True
+            entities.append(ent)
+        else:
+            if ent_type == MessageEntityType.BLOCKQUOTE:
+                has_blockquote = True
+            entities.append(
+                MessageEntity(type=ent_type, offset=ent.offset, length=ent.length, expandable=expandable, url=url)
+            )
 
     max_entities = 99 if (not has_blockquote and len(plain_text.splitlines()) > max_lines) else 100
     if len(plain_text) > limit or len(entities) > max_entities:
@@ -294,7 +279,6 @@ class CyclecallDaemon:
         self.runner = runner
         self.card_store = card_store if card_store is not None else InlineCardStore()
         self.module_manager = module_manager
-        self._edit_interval = 1.5
         self._action_interval = 4.0
         self._chat_locks: dict[int, asyncio.Lock] = {}
 
