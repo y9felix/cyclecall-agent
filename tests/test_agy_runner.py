@@ -343,7 +343,7 @@ async def test_prewarm_discards_session_if_set_model_fails_and_falls_back_when_m
     assert res.status == "SUCCESS"
     assert res.conversation_id == "sess-2"
     set_model_calls = [r for r in proc.requests if r["method"] == "session/set_model"]
-    assert any(r["params"] == {"sessionId": "sess-2", "modelId": "gemini-helium-low"} for r in set_model_calls)
+    assert any(r["params"] == {"sessionId": "sess-2", "modelId": "gemini-helium-medium"} for r in set_model_calls)
 
 
 def test_guardrail_inlines_cyclecall_tg_cheatsheet_and_bots():
