@@ -171,18 +171,30 @@ def _format_final_text(status: str, text: str, error: str | None) -> str:
     return f"Error: {detail}"
 
 
+_RAW_ENTITY_TYPES: dict[str, MessageEntityType] = {
+    "MessageEntityBold": MessageEntityType.BOLD,
+    "MessageEntityItalic": MessageEntityType.ITALIC,
+    "MessageEntityCode": MessageEntityType.CODE,
+    "MessageEntityStrike": MessageEntityType.STRIKETHROUGH,
+    "MessageEntityUnderline": MessageEntityType.UNDERLINE,
+    "MessageEntitySpoiler": MessageEntityType.SPOILER,
+    "MessageEntityTextUrl": MessageEntityType.TEXT_LINK,
+    "MessageEntityBlockquote": MessageEntityType.BLOCKQUOTE,
+}
+
+
 async def _prepare_final_message(
     client: Any,
     text: str,
     max_lines: int = 15,
     limit: int = 4096,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], bool]:
     if text.startswith("**>") or text.startswith(">"):
-        return text, {}
+        return text, {}, False
     try:
         parsed = await Parser(client).parse(text, ParseMode.MARKDOWN)
     except Exception:
-        return text, {}
+        return text, {}, False
 
     plain_text = parsed.get("message", text)
     raw_entities = parsed.get("entities") or []
@@ -195,7 +207,7 @@ async def _prepare_final_message(
             url = ent.url
         else:
             cls_name = type(ent).__name__
-            ent_type = MessageEntityType.PRE if cls_name == "MessageEntityPre" else _raw_entity_to_type(cls_name)
+            ent_type = MessageEntityType.PRE if cls_name == "MessageEntityPre" else _RAW_ENTITY_TYPES.get(cls_name)
             if ent_type is None:
                 continue
             expandable = getattr(ent, "collapsed", None)
@@ -216,10 +228,10 @@ async def _prepare_final_message(
 
     max_entities = 99 if (not has_blockquote and len(plain_text.splitlines()) > max_lines) else 100
     if len(plain_text) > limit or len(entities) > max_entities:
-        return text, {"_send_as_md": True}
+        return text, {}, True
 
     if len(plain_text.splitlines()) <= max_lines:
-        return text, {}
+        return text, {}, False
 
     if not has_blockquote and plain_text:
         utf16_len = len(plain_text.encode("utf-16-le")) // 2
@@ -233,21 +245,7 @@ async def _prepare_final_message(
             ),
         )
 
-    return plain_text, {"parse_mode": ParseMode.DISABLED, "entities": entities}
-
-
-def _raw_entity_to_type(cls_name: str) -> MessageEntityType | None:
-    mapping = {
-        "MessageEntityBold": MessageEntityType.BOLD,
-        "MessageEntityItalic": MessageEntityType.ITALIC,
-        "MessageEntityCode": MessageEntityType.CODE,
-        "MessageEntityStrike": MessageEntityType.STRIKETHROUGH,
-        "MessageEntityUnderline": MessageEntityType.UNDERLINE,
-        "MessageEntitySpoiler": MessageEntityType.SPOILER,
-        "MessageEntityTextUrl": MessageEntityType.TEXT_LINK,
-        "MessageEntityBlockquote": MessageEntityType.BLOCKQUOTE,
-    }
-    return mapping.get(cls_name)
+    return plain_text, {"parse_mode": ParseMode.DISABLED, "entities": entities}, False
 
 
 async def _call_with_floodwait(coro_factory: Any) -> Any:
@@ -357,6 +355,7 @@ class CyclecallDaemon:
 
         action_task = asyncio.create_task(self._playing_loop(client, triggered.chat_id))
         extra_kwargs: dict[str, Any] = {}
+        send_as_md = False
         try:
             try:
                 result = await self.runner.run_turn(
@@ -370,11 +369,11 @@ class CyclecallDaemon:
             else:
                 raw_final = _format_final_text(result.status, result.text, result.error)
                 if result.status == "SUCCESS":
-                    final_text, extra_kwargs = await _prepare_final_message(client, raw_final)
+                    final_text, extra_kwargs, send_as_md = await _prepare_final_message(client, raw_final)
                 else:
                     final_text = raw_final
 
-            if extra_kwargs.pop("_send_as_md", False):
+            if send_as_md:
                 self.config.scratch_dir.mkdir(parents=True, exist_ok=True)
                 md_path = self.config.scratch_dir / f"reply-{triggered.message_id}.md"
                 md_path.write_text(final_text, encoding="utf-8")

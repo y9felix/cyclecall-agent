@@ -333,6 +333,8 @@ def build_inline_keyboard(rows: Any) -> InlineKeyboardMarkup:
                 raise ValueError("Each button requires 'url' or 'callback_data'")
         keyboard.append(btn_row)
     return InlineKeyboardMarkup(keyboard)
+
+
 _INPUT_MEDIA_MAP = {
     "photo": InputMediaPhoto,
     "video": InputMediaVideo,

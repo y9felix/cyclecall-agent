@@ -327,13 +327,15 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
 
 async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
     short = "\n".join(f"line {i}" for i in range(10))
-    text_short, kwargs_short = await _prepare_final_message(None, short)
+    text_short, kwargs_short, send_as_md_short = await _prepare_final_message(None, short)
     assert text_short == short
     assert kwargs_short == {}
+    assert send_as_md_short is False
 
     body = "\n".join(f"line {i}" for i in range(20))
     fenced = f"```markdown\n{body}\n```"
-    text_long, kwargs_long = await _prepare_final_message(None, fenced)
+    text_long, kwargs_long, send_as_md_long = await _prepare_final_message(None, fenced)
+    assert send_as_md_long is False
     assert text_long == body
     assert kwargs_long["parse_mode"] == ParseMode.DISABLED
     types = [e.type for e in kwargs_long["entities"]]

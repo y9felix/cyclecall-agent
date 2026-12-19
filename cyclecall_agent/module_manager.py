@@ -248,7 +248,7 @@ class ModuleManager:
                     names.add(path.stem)
         return [self._info(name) for name in sorted(names)]
 
-    async def _load_locked(self, name: str) -> dict[str, Any]:
+    async def _load_locked(self, name: str, force_activate: bool = False) -> dict[str, Any]:
         valid = _validate_module_name(name)
         path = self._module_path(valid)
         if valid in self._modules:
@@ -268,14 +268,14 @@ class ModuleManager:
 
         entry = _LoadedModule(name=valid, path=path, module=mod, active=False)
         persisted = self.store.get_module_active(valid)
-        should_activate = True if persisted is None else persisted
+        should_activate = True if (force_activate or persisted is None) else persisted
         if should_activate:
             try:
                 await self._activate_entry(entry)
             except BaseException:
                 sys.modules.pop(sys_name, None)
                 raise
-            if persisted is None:
+            if force_activate or persisted is None:
                 self.store.set_module_active(valid, True)
         self._modules[valid] = entry
         return self._info(valid)
@@ -304,13 +304,7 @@ class ModuleManager:
             valid = _validate_module_name(name)
             entry = self._modules.get(valid)
             if entry is None:
-                self._module_path(valid)
-                self.store.set_module_active(valid, True)
-                try:
-                    return await self._load_locked(valid)
-                except BaseException:
-                    self.store.set_module_active(valid, False)
-                    raise
+                return await self._load_locked(valid, force_activate=True)
             await self._activate_entry(entry)
             self.store.set_module_active(valid, True)
             return self._info(valid)
