@@ -130,7 +130,7 @@ async def test_validation_broken_module_and_builtin_commands(tmp_path: Path):
     assert await mgr.dispatch_message(client, _msg(".ping")) is True
     assert client.sent[-1][1] == "pong"
     assert await mgr.dispatch_message(client, _msg(".modules")) is True
-    assert "ping" in client.sent[-1][1]
+    assert "- ping: active (.ping)" in client.sent[-1][1]
     assert await mgr.dispatch_message(client, _msg(".deactivate ping")) is True
     assert await mgr.dispatch_message(client, _msg(".ping")) is False
     assert await mgr.dispatch_message(client, _msg(".activate ping")) is True

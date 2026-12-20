@@ -362,10 +362,12 @@ class ModuleManager:
                 if not mods:
                     text = "No modules"
                 else:
-                    text = "\n".join(
-                        f"- {m['name']}: {'active' if m['active'] else ('loaded' if m['loaded'] else 'unloaded')}"
-                        for m in mods
-                    )
+                    lines = []
+                    for m in mods:
+                        state = "active" if m["active"] else ("loaded" if m["loaded"] else "unloaded")
+                        cmds = f" ({', '.join(f'.{c}' for c in m['commands'])})" if m["commands"] else ""
+                        lines.append(f"- {m['name']}: {state}{cmds}")
+                    text = "\n".join(lines)
             elif not target:
                 text = f"Usage: .{cmd} <module>"
             elif cmd == "load":
