@@ -131,14 +131,15 @@ async def test_validation_broken_module_and_builtin_commands(tmp_path: Path):
     assert client.sent[-1][1] == "pong"
     assert await mgr.dispatch_message(client, _msg(".modules")) is True
     modules_out = client.sent[-1][1]
-    assert "System:" in modules_out
-    assert "- .modules:" in modules_out
-    assert "- .load:" in modules_out
-    assert "- .unload:" in modules_out
-    assert "- .activate:" in modules_out
-    assert "- .deactivate:" in modules_out
-    assert "Modules:" in modules_out
-    assert "- ping [active]\n  - .ping" in modules_out
+    assert "<b>System</b>" in modules_out
+    assert "<code>.modules</code>" in modules_out
+    assert "<code>.load</code>" in modules_out
+    assert "&lt;name&gt;" in modules_out
+    assert "<code>.unload</code>" in modules_out
+    assert "<code>.activate</code>" in modules_out
+    assert "<code>.deactivate</code>" in modules_out
+    assert "<b>Modules</b>" in modules_out
+    assert "<b>ping</b> <i>(active)</i>\n  <code>.ping</code>" in modules_out
     assert await mgr.dispatch_message(client, _msg(".deactivate ping")) is True
     assert await mgr.dispatch_message(client, _msg(".ping")) is False
     assert await mgr.dispatch_message(client, _msg(".activate ping")) is True
@@ -156,7 +157,7 @@ async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
         "__version__ = '1.2'\n"
         "__author__ = '@tester'\n"
         "def setup(ctx):\n"
-        "    @ctx.command('hello', doc='say hi')\n"
+        "    @ctx.command('hello', doc='say hi <name>')\n"
         "    async def _hello(client, message, args):\n"
         "        await client.send_message(message.chat.id, 'hi')\n"
         "    @ctx.command('doccmd')\n"
@@ -183,20 +184,20 @@ async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
 
     assert await mgr.dispatch_message(client, _msg(".modules")) is True
     index_text = client.sent[-1][1]
-    assert "- meta [active]: sample metadata module" in index_text
-    assert "\n  - .hello: say hi" in index_text
-    assert "\n  - .doccmd: from handler docstring" in index_text
-    assert "\n  - watcher: watches messages" in index_text
-    assert "- moddoc [active]: docstring summary" in index_text
+    assert "<b>meta</b> <i>(active)</i> — sample metadata module" in index_text
+    assert "\n  <code>.hello</code> — say hi &lt;name&gt;" in index_text
+    assert "\n  <code>.doccmd</code> — from handler docstring" in index_text
+    assert "\n  <i>watcher</i> — watches messages" in index_text
+    assert "\n\n<b>moddoc</b> <i>(active)</i> — docstring summary" in index_text
 
     assert await mgr.dispatch_message(client, _msg(".modules meta")) is True
     detail_text = client.sent[-1][1]
-    assert "meta [active]" in detail_text
+    assert "<b>meta</b> <i>(active)</i>" in detail_text
     assert "sample metadata module" in detail_text
-    assert "version: 1.2 | author: @tester" in detail_text
-    assert "  - .hello: say hi" in detail_text
-    assert "  - .doccmd: from handler docstring" in detail_text
-    assert "  - watcher: watches messages" in detail_text
+    assert "<i>version: 1.2 | author: @tester</i>" in detail_text
+    assert "  <code>.hello</code> — say hi &lt;name&gt;" in detail_text
+    assert "  <code>.doccmd</code> — from handler docstring" in detail_text
+    assert "  <i>watcher</i> — watches messages" in detail_text
 
     assert await mgr.dispatch_message(client, _msg(".modules missing")) is True
     assert "Error:" in client.sent[-1][1]

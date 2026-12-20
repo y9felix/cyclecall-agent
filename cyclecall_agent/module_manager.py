@@ -1,6 +1,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
+import html
 import importlib.util
 import inspect
 import logging
@@ -9,6 +10,8 @@ import re
 import sys
 from types import ModuleType
 from typing import Any
+
+from pyrogram.enums import ParseMode
 
 from cyclecall_agent.config import Config
 from cyclecall_agent.mtproto_bridge import InlineCardStore
@@ -20,7 +23,7 @@ _MODULE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _CMD_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _DOT_CMD_RE = re.compile(r"^\.([A-Za-z0-9_]+)(?:\s+(.*))?$", re.DOTALL)
 _BUILTIN_DOCS: dict[str, str] = {
-    "modules": "list modules or show module details (.modules [name])",
+    "modules": "list modules or show details (.modules [name])",
     "load": "load or reload a module (.load <name>)",
     "unload": "unload a module (.unload <name>)",
     "activate": "enable a module (.activate <name>)",
@@ -412,29 +415,32 @@ class ModuleManager:
     def _format_module_entries(self, info: dict[str, Any]) -> list[str]:
         lines: list[str] = []
         for cmd_info in info["command_docs"]:
-            suffix = f": {cmd_info['doc']}" if cmd_info["doc"] else ""
-            lines.append(f"  - .{cmd_info['command']}{suffix}")
+            suffix = f" — {html.escape(cmd_info['doc'])}" if cmd_info["doc"] else ""
+            lines.append(f"  <code>.{html.escape(cmd_info['command'])}</code>{suffix}")
         for wdoc in info["watchers"]:
-            lines.append(f"  - watcher: {wdoc}")
+            lines.append(f"  <i>watcher</i> — {html.escape(wdoc)}")
         return lines
 
     def _format_modules_index(self) -> str:
-        lines = ["System:"]
+        lines = ["<b>System</b>"]
         for name, doc in _BUILTIN_DOCS.items():
-            lines.append(f"- .{name}: {doc}")
+            lines.append(f"<code>.{html.escape(name)}</code> — {html.escape(doc)}")
 
         mods = self.list_modules()
         lines.append("")
-        lines.append("Modules:")
+        lines.append("<b>Modules</b>")
         if not mods:
-            lines.append("- None")
+            lines.append("<i>None</i>")
             return "\n".join(lines)
 
+        blocks: list[str] = []
         for m in mods:
             state = "active" if m["active"] else ("loaded" if m["loaded"] else "unloaded")
-            desc = f": {m['description']}" if m["description"] else ""
-            lines.append(f"- {m['name']} [{state}]{desc}")
-            lines.extend(self._format_module_entries(m))
+            desc = f" — {html.escape(m['description'])}" if m["description"] else ""
+            block = [f"<b>{html.escape(m['name'])}</b> <i>({state})</i>{desc}"]
+            block.extend(self._format_module_entries(m))
+            blocks.append("\n".join(block))
+        lines.append("\n\n".join(blocks))
         return "\n".join(lines)
 
     def _format_module_detail(self, name: str) -> str:
@@ -444,18 +450,19 @@ class ModuleManager:
         if info is None:
             raise FileNotFoundError(f"Module '{valid}' not found")
         state = "active" if info["active"] else ("loaded" if info["loaded"] else "unloaded")
-        lines = [f"{info['name']} [{state}]"]
+        lines = [f"<b>{html.escape(info['name'])}</b> <i>({state})</i>"]
         if info["description"]:
-            lines.append(info["description"])
+            lines.append(html.escape(info["description"]))
         meta = []
         if info["version"]:
-            meta.append(f"version: {info['version']}")
+            meta.append(f"version: {html.escape(info['version'])}")
         if info["author"]:
-            meta.append(f"author: {info['author']}")
+            meta.append(f"author: {html.escape(info['author'])}")
         if meta:
-            lines.append(" | ".join(meta))
+            lines.append(f"<i>{' | '.join(meta)}</i>")
         entries = self._format_module_entries(info)
         if entries:
+            lines.append("")
             lines.extend(entries)
         return "\n".join(lines)
 
@@ -463,11 +470,15 @@ class ModuleManager:
         chat_id = getattr(getattr(message, "chat", None), "id", None)
         if chat_id is None:
             return
-        reply_kwargs = {"reply_to_message_id": getattr(message, "id", None)}
+        reply_kwargs: dict[str, Any] = {}
+        msg_id = getattr(message, "id", None)
+        if msg_id is not None:
+            reply_kwargs["reply_to_message_id"] = msg_id
         target = args.strip().split()[0] if args.strip() else ""
         try:
             if cmd == "modules":
                 text = self._format_module_detail(target) if target else self._format_modules_index()
+                reply_kwargs["parse_mode"] = ParseMode.HTML
             elif not target:
                 text = f"Usage: .{cmd} <module>"
             elif cmd == "load":
@@ -484,7 +495,8 @@ class ModuleManager:
                 text = f"Deactivated {info['name']}"
         except Exception as exc:
             text = f"Error: {exc}"
-        await client.send_message(chat_id=chat_id, text=text, **{k: v for k, v in reply_kwargs.items() if v is not None})
+            reply_kwargs.pop("parse_mode", None)
+        await client.send_message(chat_id=chat_id, text=text, **reply_kwargs)
 
     def _schedule_watcher(self, entry: _LoadedModule, watcher: _WatcherEntry, client: Any, message: Any) -> None:
         async def _runner() -> None:
