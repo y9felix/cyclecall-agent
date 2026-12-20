@@ -130,11 +130,76 @@ async def test_validation_broken_module_and_builtin_commands(tmp_path: Path):
     assert await mgr.dispatch_message(client, _msg(".ping")) is True
     assert client.sent[-1][1] == "pong"
     assert await mgr.dispatch_message(client, _msg(".modules")) is True
-    assert "- ping: active (.ping)" in client.sent[-1][1]
+    modules_out = client.sent[-1][1]
+    assert "System:" in modules_out
+    assert "- .modules:" in modules_out
+    assert "- .load:" in modules_out
+    assert "- .unload:" in modules_out
+    assert "- .activate:" in modules_out
+    assert "- .deactivate:" in modules_out
+    assert "Modules:" in modules_out
+    assert "- ping [active]\n  - .ping" in modules_out
     assert await mgr.dispatch_message(client, _msg(".deactivate ping")) is True
     assert await mgr.dispatch_message(client, _msg(".ping")) is False
     assert await mgr.dispatch_message(client, _msg(".activate ping")) is True
     assert await mgr.dispatch_message(client, _msg(".unload ping")) is True
+
+
+async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
+    from cyclecall_agent.module_manager import ModuleManager
+
+    cfg = _make_config(tmp_path)
+    store = ConversationStore(cfg.db_path)
+    client = _FakeClient()
+    (cfg.modules_dir / "meta.py").write_text(
+        "__description__ = 'sample metadata module'\n"
+        "__version__ = '1.2'\n"
+        "__author__ = '@tester'\n"
+        "def setup(ctx):\n"
+        "    @ctx.command('hello', doc='say hi')\n"
+        "    async def _hello(client, message, args):\n"
+        "        await client.send_message(message.chat.id, 'hi')\n"
+        "    @ctx.command('doccmd')\n"
+        "    async def _doccmd(client, message, args):\n"
+        "        '''from handler docstring'''\n"
+        "        await client.send_message(message.chat.id, 'ok')\n"
+        "    @ctx.on_message(doc='watches messages')\n"
+        "    async def _watch(client, message):\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+    (cfg.modules_dir / "moddoc.py").write_text(
+        "'''docstring summary'''\n"
+        "def setup(ctx):\n"
+        "    @ctx.command('x')\n"
+        "    async def _x(client, message, args):\n"
+        "        return None\n",
+        encoding="utf-8",
+    )
+
+    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    await mgr.load("meta")
+    await mgr.load("moddoc")
+
+    assert await mgr.dispatch_message(client, _msg(".modules")) is True
+    index_text = client.sent[-1][1]
+    assert "- meta [active]: sample metadata module" in index_text
+    assert "\n  - .hello: say hi" in index_text
+    assert "\n  - .doccmd: from handler docstring" in index_text
+    assert "\n  - watcher: watches messages" in index_text
+    assert "- moddoc [active]: docstring summary" in index_text
+
+    assert await mgr.dispatch_message(client, _msg(".modules meta")) is True
+    detail_text = client.sent[-1][1]
+    assert "meta [active]" in detail_text
+    assert "sample metadata module" in detail_text
+    assert "version: 1.2 | author: @tester" in detail_text
+    assert "  - .hello: say hi" in detail_text
+    assert "  - .doccmd: from handler docstring" in detail_text
+    assert "  - watcher: watches messages" in detail_text
+
+    assert await mgr.dispatch_message(client, _msg(".modules missing")) is True
+    assert "Error:" in client.sent[-1][1]
 
 
 async def test_watchers_skip_outgoing_run_in_background_and_cancel_on_unload(tmp_path: Path):

@@ -19,7 +19,37 @@ logger = logging.getLogger(__name__)
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _CMD_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _DOT_CMD_RE = re.compile(r"^\.([A-Za-z0-9_]+)(?:\s+(.*))?$", re.DOTALL)
-_BUILTIN_COMMANDS = frozenset({"modules", "load", "unload", "activate", "deactivate"})
+_BUILTIN_DOCS: dict[str, str] = {
+    "modules": "list modules or show module details (.modules [name])",
+    "load": "load or reload a module (.load <name>)",
+    "unload": "unload a module (.unload <name>)",
+    "activate": "enable a module (.activate <name>)",
+    "deactivate": "disable a module (.deactivate <name>)",
+}
+
+
+def _first_doc_line(obj: Any) -> str:
+    doc = getattr(obj, "__doc__", None)
+    if not isinstance(doc, str):
+        return ""
+    for line in doc.splitlines():
+        stripped = line.strip()
+        if stripped:
+            return stripped
+    return ""
+
+
+def _resolve_doc(doc: str | None, fn: Callable[..., Any]) -> str:
+    if isinstance(doc, str) and doc.strip():
+        return doc.strip()
+    return _first_doc_line(fn)
+
+
+def _module_meta_str(mod: ModuleType | None, attr: str) -> str:
+    if mod is None:
+        return ""
+    val = getattr(mod, attr, None)
+    return val.strip() if isinstance(val, str) else ""
 
 
 def _validate_module_name(name: str) -> str:
@@ -47,6 +77,7 @@ class _CommandEntry:
     command: str
     handler: Callable[[Any, Any, str], Any]
     allow_others: bool
+    doc: str = ""
 
 
 @dataclass(frozen=True)
@@ -55,6 +86,7 @@ class _WatcherEntry:
     handler: Callable[[Any, Any], Any]
     allow_others: bool
     include_outgoing: bool
+    doc: str = ""
 
 
 @dataclass(frozen=True)
@@ -97,7 +129,12 @@ class ModuleContext:
         self._watchers: list[_WatcherEntry] = []
         self._callbacks: list[_CallbackEntry] = []
 
-    def command(self, name: str, allow_others: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    def command(
+        self,
+        name: str,
+        allow_others: bool = False,
+        doc: str | None = None,
+    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         cmd_name = _validate_command_name(name)
 
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
@@ -107,6 +144,7 @@ class ModuleContext:
                     command=cmd_name,
                     handler=fn,
                     allow_others=allow_others,
+                    doc=_resolve_doc(doc, fn),
                 )
             )
             return fn
@@ -117,6 +155,7 @@ class ModuleContext:
         self,
         allow_others: bool = False,
         include_outgoing: bool = False,
+        doc: str | None = None,
     ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
             self._watchers.append(
@@ -125,6 +164,7 @@ class ModuleContext:
                     handler=fn,
                     allow_others=allow_others,
                     include_outgoing=include_outgoing,
+                    doc=_resolve_doc(doc, fn),
                 )
             )
             return fn
@@ -231,13 +271,32 @@ class ModuleManager:
     def _info(self, name: str) -> dict[str, Any]:
         entry = self._modules.get(name)
         persisted = self.store.get_module_active(name)
+        mod = entry.module if entry is not None else None
+        description = _module_meta_str(mod, "__description__") or _first_doc_line(mod)
+        version = _module_meta_str(mod, "__version__")
+        author = _module_meta_str(mod, "__author__")
         commands = [c.command for c in entry.context._commands] if entry and entry.context else []
+        command_docs = (
+            [{"command": c.command, "doc": c.doc} for c in entry.context._commands]
+            if entry and entry.context
+            else []
+        )
+        watchers = (
+            [w.doc for w in entry.context._watchers if w.doc]
+            if entry and entry.context
+            else []
+        )
         return {
             "name": name,
             "loaded": entry is not None,
             "active": entry.active if entry is not None else False,
             "persisted_active": persisted,
+            "description": description,
+            "version": version,
+            "author": author,
             "commands": commands,
+            "command_docs": command_docs,
+            "watchers": watchers,
         }
 
     def list_modules(self) -> list[dict[str, Any]]:
@@ -350,6 +409,56 @@ class ModuleManager:
             return True
         return False
 
+    def _format_module_entries(self, info: dict[str, Any]) -> list[str]:
+        lines: list[str] = []
+        for cmd_info in info["command_docs"]:
+            suffix = f": {cmd_info['doc']}" if cmd_info["doc"] else ""
+            lines.append(f"  - .{cmd_info['command']}{suffix}")
+        for wdoc in info["watchers"]:
+            lines.append(f"  - watcher: {wdoc}")
+        return lines
+
+    def _format_modules_index(self) -> str:
+        lines = ["System:"]
+        for name, doc in _BUILTIN_DOCS.items():
+            lines.append(f"- .{name}: {doc}")
+
+        mods = self.list_modules()
+        lines.append("")
+        lines.append("Modules:")
+        if not mods:
+            lines.append("- None")
+            return "\n".join(lines)
+
+        for m in mods:
+            state = "active" if m["active"] else ("loaded" if m["loaded"] else "unloaded")
+            desc = f": {m['description']}" if m["description"] else ""
+            lines.append(f"- {m['name']} [{state}]{desc}")
+            lines.extend(self._format_module_entries(m))
+        return "\n".join(lines)
+
+    def _format_module_detail(self, name: str) -> str:
+        valid = _validate_module_name(name)
+        mods = {m["name"]: m for m in self.list_modules()}
+        info = mods.get(valid)
+        if info is None:
+            raise FileNotFoundError(f"Module '{valid}' not found")
+        state = "active" if info["active"] else ("loaded" if info["loaded"] else "unloaded")
+        lines = [f"{info['name']} [{state}]"]
+        if info["description"]:
+            lines.append(info["description"])
+        meta = []
+        if info["version"]:
+            meta.append(f"version: {info['version']}")
+        if info["author"]:
+            meta.append(f"author: {info['author']}")
+        if meta:
+            lines.append(" | ".join(meta))
+        entries = self._format_module_entries(info)
+        if entries:
+            lines.extend(entries)
+        return "\n".join(lines)
+
     async def _handle_builtin(self, client: Any, message: Any, cmd: str, args: str) -> None:
         chat_id = getattr(getattr(message, "chat", None), "id", None)
         if chat_id is None:
@@ -358,16 +467,7 @@ class ModuleManager:
         target = args.strip().split()[0] if args.strip() else ""
         try:
             if cmd == "modules":
-                mods = self.list_modules()
-                if not mods:
-                    text = "No modules"
-                else:
-                    lines = []
-                    for m in mods:
-                        state = "active" if m["active"] else ("loaded" if m["loaded"] else "unloaded")
-                        cmds = f" ({', '.join(f'.{c}' for c in m['commands'])})" if m["commands"] else ""
-                        lines.append(f"- {m['name']}: {state}{cmds}")
-                    text = "\n".join(lines)
+                text = self._format_module_detail(target) if target else self._format_modules_index()
             elif not target:
                 text = f"Usage: .{cmd} <module>"
             elif cmd == "load":
@@ -410,7 +510,7 @@ class ModuleManager:
         if match:
             cmd = match.group(1).lower()
             args = (match.group(2) or "").strip()
-            if cmd in _BUILTIN_COMMANDS:
+            if cmd in _BUILTIN_DOCS:
                 if is_owner:
                     await self._handle_builtin(client, message, cmd, args)
                     return True
