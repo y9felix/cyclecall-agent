@@ -239,6 +239,13 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "enable_stealth_mode",
     "check_username",
     "set_username",
+    "set_chat_username",
+    "create_channel",
+    "create_group",
+    "create_supergroup",
+    "delete_channel",
+    "delete_supergroup",
+    "reorder_active_usernames",
     "inline_send",
     "bot_inline_send",
     "bot_call",
@@ -662,8 +669,10 @@ class MtprotoBridge:
 
         async def _exec() -> Any:
             resolved_kwargs = dict(tl_kwargs)
-            if isinstance(resolved_kwargs.get("peer"), (int, str)) and not isinstance(resolved_kwargs.get("peer"), bool):
-                resolved_kwargs["peer"] = await self._client.resolve_peer(resolved_kwargs["peer"])
+            for key in ("peer", "channel", "from_peer", "to_peer", "user_id"):
+                val = resolved_kwargs.get(key)
+                if isinstance(val, (int, str)) and not isinstance(val, bool):
+                    resolved_kwargs[key] = await self._client.resolve_peer(val)
             if isinstance(resolved_kwargs.get("schedule_date"), str):
                 resolved_kwargs["schedule_date"] = int(_coerce_datetime(resolved_kwargs["schedule_date"]).timestamp())
             return await self._client.invoke(tl_cls(**resolved_kwargs))
