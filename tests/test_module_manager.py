@@ -131,6 +131,8 @@ async def test_validation_broken_module_and_builtin_commands(tmp_path: Path):
     assert client.sent[-1][1] == "pong"
     assert await mgr.dispatch_message(client, _msg(".modules")) is True
     modules_out = client.sent[-1][1]
+    assert modules_out.startswith("<blockquote expandable>")
+    assert modules_out.endswith("</blockquote>")
     assert "<b>System</b>" in modules_out
     assert "<code>.modules</code>" in modules_out
     assert "<code>.load</code>" in modules_out

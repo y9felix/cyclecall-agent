@@ -431,7 +431,7 @@ class ModuleManager:
         lines.append("<b>Modules</b>")
         if not mods:
             lines.append("<i>None</i>")
-            return "\n".join(lines)
+            return f"<blockquote expandable>{'\n'.join(lines)}</blockquote>"
 
         blocks: list[str] = []
         for m in mods:
@@ -441,7 +441,7 @@ class ModuleManager:
             block.extend(self._format_module_entries(m))
             blocks.append("\n".join(block))
         lines.append("\n\n".join(blocks))
-        return "\n".join(lines)
+        return f"<blockquote expandable>{'\n'.join(lines)}</blockquote>"
 
     def _format_module_detail(self, name: str) -> str:
         valid = _validate_module_name(name)
