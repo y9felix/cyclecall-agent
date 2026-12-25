@@ -5,8 +5,9 @@ description: Use when writing, editing, or reviewing a cyclecall-agent hot modul
 
 # Cyclecall Hot Modules
 
-A module is one file in `modules/`. It is imported by `ModuleManager` and registered
-through `setup(ctx)`. Modules are the deterministic layer: no LLM, no agent turn.
+A module is one file in `/home/felix/.local/src/cyclecall-agent/modules/<name>.py`. It is
+imported by `ModuleManager` and registered through `setup(ctx)`. Modules are the
+deterministic layer: no LLM, no agent turn.
 
 ## Canonical Skeleton
 
@@ -145,11 +146,13 @@ Define `teardown(ctx)` only when you registered something `setup` must undo.
 ## Verify
 
 ```sh
-~/.local/share/cyclecall-agent/venv/bin/python -m py_compile modules/<name>.py
+~/.local/share/cyclecall-agent/venv/bin/python -m py_compile /home/felix/.local/src/cyclecall-agent/modules/<name>.py
 ```
 
 Then hot-load it: `.load <name>`, check `.modules` for the description and
-command docs, and run each command once, including a bad-argument case.
+command docs, and run each command once, including a bad-argument case. In your
+Telegram reply, reference modules as plain `` `modules/<name>.py` `` — never as
+`file:///` Markdown links.
 
 ## Checklist
 

@@ -8,24 +8,24 @@ description: Use when executing tasks triggered via Telegram (cyclecall-agent), 
 ## Response Contract
 
 - **Style:** Ultra-terse and Telegram-native in the prompt's language. No preamble, filler, or tone mirroring. Expand only when explicitly asked.
-- **Formatting:** Only `-` bullets, `**bold**`, `__italic__`, and `` `monospace` ``. No `#` headings, `*` bullets, or Markdown tables.
+- **Formatting:** Only `-` bullets, `**bold**`, `__italic__`, and `` `monospace` ``. No `#` headings, `*` bullets, Markdown tables, or `file:///` links (use plain `` `path/to/file` ``).
 - **Delivery:** Your final text is sent automatically as the Telegram reply. Never call `send_message` for normal replies. Replies >15 lines auto-collapse in a blockquote; replies >4096 chars or >99 entities auto-attach as `.md`. Use `send_document` manually only for files, binaries, or a custom caption/filename (then reply in 1 line).
 - **Refusals:** Execute valid commands immediately without asking confirmation. Refuse malicious or Telegram-ToS-breaking requests with only `No` or `Нет`.
 
 ## Speed & Batching
 
 - Use `recent_messages` and `reply_context.downloaded_path` (via `read_file`) from the prompt before calling `cyclecall-tg`.
-- Call `cyclecall-tg call <method> '<json>'` directly from the cheat-sheet below. Skip `cyclecall-tg methods` unless you need a rare method.
+- Call `cyclecall-tg call <method> '<json>'` directly from the cheat-sheet below. Skip `cyclecall-tg methods` for common tasks (ping/reply/history/media/users) — run it only when you need a rare method.
 - For sending an inline bot result, use `inline_send` in **one** call.
-- When a task needs multiple calls, chain them in **one** shell command (`&&` or a short `python3 -c` snippet):
+- `jq` is not installed. When chaining calls or parsing JSON, use a `python3 - <<'EOF'` heredoc instead of `python3 -c` (avoids shell-quoting and f-string backslash `SyntaxError`s):
 
 ```sh
-python3 -c '
+python3 - <<'EOF'
 import json, subprocess
 tg = lambda m, a: json.loads(subprocess.check_output(["cyclecall-tg", "call", m, json.dumps(a)]))["result"]
 msgs = tg("get_chat_history", {"chat_id": -100123, "limit": 20})
 print(json.dumps([{"id": m["id"], "text": m.get("text")} for m in msgs], ensure_ascii=False))
-'
+EOF
 ```
 
 ## Method Cheat-Sheet
@@ -36,13 +36,14 @@ Any public Kurigram `Client` method works via `cyclecall-tg call <method> '<json
   - `get_chat` `{"chat_id": <id|username>}`
   - `get_chat_history` `{"chat_id": <id>, "limit": 50}`
   - `search_messages` `{"chat_id": <id>, "query": "...", "from_user": <id>, "limit": 50}`
+  - `search_posts` `{"hashtag": "linux", "limit": 20}` (takes `hashtag`, NOT `query`)
   - `get_messages` `{"chat_id": <id>, "message_ids": [<id>, ...]}`
   - `get_users` `{"user_ids": [<id|username>]}` / `get_dialogs` `{"limit": 20}` / `get_chat_members` `{"chat_id": <id>, "limit": 50}`
-  - `download_media` `{"message": "<chat_id>:<msg_id>"}`
+  - `download_media` `{"message": "<chat_id>:<msg_id>"}` (takes `message`, NOT `chat_id`; skip when `reply_context.downloaded_path` is already set)
 - **Send / act:**
-  - `send_photo` `{"chat_id": <id>, "photo": "/abs/path", "reply_to_message_id": <id>, "caption": "..."}`
-  - `send_document` `{"chat_id": <id>, "document": "/abs/path", "reply_to_message_id": <id>, "message_thread_id": <id>, "caption": "..."}`
-  - `send_media_group` `{"chat_id": <id>, "media": [{"type": "photo", "media": "/abs/path", "caption": "..."}], "reply_to_message_id": <id>}`
+  - `send_photo` `{"chat_id": <id>, "photo": "/abs/path", "reply_to_message_id": <id>, "caption": "..."}` (always include `reply_to_message_id` when replying)
+  - `send_document` `{"chat_id": <id>, "document": "/abs/path", "reply_to_message_id": <id>, "message_thread_id": <id>, "caption": "..."}` (always include `reply_to_message_id` when replying)
+  - `send_media_group` `{"chat_id": <id>, "media": [{"type": "photo", "media": "/abs/path", "caption": "..."}], "message_thread_id": <id>}` (do NOT pass `reply_to_message_id` — Kurigram rejects it; `reply_parameters` dicts are not coerced)
   - `send_reaction` `{"chat_id": <id>, "message_id": <id>, "emoji": "👍"}`
   - `forward_messages` `{"chat_id": <to_id>, "from_chat_id": <from_id>, "message_ids": [<id>]}`
 - **Inline bots:**
@@ -50,7 +51,7 @@ Any public Kurigram `Client` method works via `cyclecall-tg call <method> '<json
   - `get_inline_bot_results` `{"bot": "<username>", "query": "..."}`
   - `send_inline_bot_result` `{"chat_id": <id>, "query_id": <int>, "result_id": "<str>", "reply_to_message_id": <id>}`
 - **Raw MTProto:**
-  - `raw_invoke` `{"fn": "messages.GetSavedGifs", "kwargs": {"hash": 0}}` (auto-resolves `peer`, `channel`, `from_peer`, `to_peer`, `user_id` when passed as int/str, and ISO `schedule_date`)
+  - `raw_invoke` `{"fn": "messages.GetSavedGifs", "kwargs": {"hash": 0}}` (always pass both `fn` and `kwargs`, plus `random_id` when TL requires it; auto-resolves only scalar int/str keys `peer`, `channel`, `from_peer`, `to_peer`, `user_id` and ISO `schedule_date` — NOT `id` lists or nested TL dicts; prefer high-level methods like `get_users` instead)
 - **Modules:**
   - `module_list` `{}` / `module_load` `{"name": "<mod>"}` / `module_unload` `{"name": "<mod>"}` / `module_activate` `{"name": "<mod>"}` / `module_deactivate` `{"name": "<mod>"}`
 
