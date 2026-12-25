@@ -7,6 +7,7 @@ import inspect
 from io import BytesIO
 import os
 from pathlib import Path, PurePath
+import re
 from typing import Any
 
 from aiohttp import web
@@ -17,6 +18,7 @@ from pyrogram.types import (
     InputMediaDocument,
     InputMediaPhoto,
     InputMediaVideo,
+    ReplyParameters,
 )
 
 
@@ -33,6 +35,7 @@ _MODULE_METHODS = frozenset(
     {"module_list", "module_load", "module_unload", "module_activate", "module_deactivate"}
 )
 _DEFAULT_STREAM_LIMIT = 100
+_MSG_REF_RE = re.compile(r"^[-0-9]+:[0-9]+$")
 
 _INPUT_MEDIA_MAP = {
     "photo": InputMediaPhoto,
@@ -76,6 +79,11 @@ def _coerce_kwargs(method: str, kwargs: dict[str, Any]) -> dict[str, Any]:
         out["media"] = [_coerce_input_media(item) for item in out["media"]]
     if method == "edit_message_media" and isinstance(out.get("media"), dict):
         out["media"] = _coerce_input_media(out["media"])
+    if isinstance(out.get("reply_parameters"), dict):
+        out["reply_parameters"] = ReplyParameters(**out["reply_parameters"])
+    if method == "send_media_group" and out.get("reply_to_message_id") is not None:
+        rid = out.pop("reply_to_message_id")
+        out.setdefault("reply_parameters", ReplyParameters(message_id=rid))
     if "schedule_date" in out and out["schedule_date"] is not None:
         out["schedule_date"] = _coerce_datetime(out["schedule_date"])
     return out
@@ -282,7 +290,13 @@ class MtprotoBridge:
             return _err(f"Client does not implement '{method}'", 501)
 
         async def _exec() -> Any:
-            result = fn(**_coerce_kwargs(method, kwargs))
+            call_kwargs = _coerce_kwargs(method, kwargs)
+            if method == "download_media" and isinstance(kwargs.get("message"), str):
+                val = kwargs["message"]
+                if _MSG_REF_RE.match(val):
+                    chat_id, msg_id = map(int, val.split(":", 1))
+                    call_kwargs["message"] = await self._client.get_messages(chat_id, msg_id)
+            result = fn(**call_kwargs)
             if inspect.isawaitable(result):
                 result = await result
             if inspect.isasyncgen(result) or hasattr(result, "__aiter__"):

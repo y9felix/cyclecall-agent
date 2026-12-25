@@ -532,3 +532,11 @@ async def test_over_entity_or_char_limit_sends_markdown_document(tmp_path: Path)
     assert len(client.docs) == 1
     assert client.sent == []
     assert Path(client.docs[0]["document"]).read_text(encoding="utf-8") == many_entities_text
+
+
+async def test_prepare_final_message_strips_file_links():
+    raw = "See [foo.py](file:///home/felix/foo.py) for details."
+    text, kwargs, send_as_md = await _prepare_final_message(None, raw)
+    assert text == "See `foo.py` for details."
+    assert kwargs == {}
+    assert send_as_md is False

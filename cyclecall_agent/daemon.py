@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from pathlib import Path
+import re
 from typing import Any
 from uuid import uuid4
 
@@ -158,6 +159,7 @@ async def _prepare_final_message(
 ) -> tuple[str, dict[str, Any], bool]:
     if text.startswith("**>") or text.startswith(">"):
         return text, {}, len(text) > limit
+    text = re.sub(r"\[([^\]]+)\]\(file:///[^)]+\)", r"`\1`", text)
     try:
         parsed = await Parser(client).parse(text, ParseMode.MARKDOWN)
     except Exception:

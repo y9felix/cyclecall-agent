@@ -608,3 +608,79 @@ async def test_coerces_schedule_date_and_raw_invoke_peer(tmp_path):
                 assert isinstance(tl_obj.schedule_date, int)
     finally:
         await bridge.stop()
+
+
+async def test_reply_parameters_and_download_media_ref_coercion(tmp_path: Path):
+    class _RefClient:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict]] = []
+
+        async def send_media_group(self, **kwargs):
+            self.calls.append(("send_media_group", kwargs))
+            return kwargs["media"]
+
+        async def send_message(self, **kwargs):
+            self.calls.append(("send_message", kwargs))
+            return SimpleNamespace(id=1)
+
+        async def get_messages(self, chat_id: int, message_ids: int):
+            self.calls.append(("get_messages", {"chat_id": chat_id, "message_ids": message_ids}))
+            return SimpleNamespace(id=message_ids, chat_id=chat_id, media=True)
+
+        async def download_media(self, message, **kwargs):
+            self.calls.append(("download_media", {"message": message, **kwargs}))
+            return "/tmp/ref.bin"
+
+    client = _RefClient()
+    sock = tmp_path / "ref.sock"
+    bridge = MtprotoBridge(client=client, socket_path=sock)
+    await bridge.start()
+    try:
+        async with _unix_session(sock) as session:
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "send_media_group",
+                    "kwargs": {
+                        "chat_id": -100123,
+                        "media": [{"type": "photo", "media": "/tmp/a.jpg"}],
+                        "reply_to_message_id": 42,
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                sent_kwargs = client.calls[-1][1]
+                assert "reply_to_message_id" not in sent_kwargs
+                assert isinstance(sent_kwargs["reply_parameters"], types.ReplyParameters)
+                assert sent_kwargs["reply_parameters"].message_id == 42
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "send_message",
+                    "kwargs": {
+                        "chat_id": -100123,
+                        "text": "hi",
+                        "reply_parameters": {"message_id": 77},
+                    },
+                },
+            ) as resp:
+                assert resp.status == 200
+                rp = client.calls[-1][1]["reply_parameters"]
+                assert isinstance(rp, types.ReplyParameters)
+                assert rp.message_id == 77
+
+            async with session.post(
+                "http://localhost/call",
+                json={
+                    "method": "download_media",
+                    "kwargs": {"message": "-100123:55"},
+                },
+            ) as resp:
+                assert resp.status == 200
+                assert ("get_messages", {"chat_id": -100123, "message_ids": 55}) in client.calls
+                dl_msg = client.calls[-1][1]["message"]
+                assert dl_msg.chat_id == -100123
+                assert dl_msg.id == 55
+    finally:
+        await bridge.stop()
