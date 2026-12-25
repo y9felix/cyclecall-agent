@@ -348,4 +348,53 @@ def test_guardrail_inlines_cyclecall_tg_cheatsheet_and_bots():
     assert "inline_send" in prompt
     assert "nowtrackbot" in prompt
     assert "falseetcbot" in prompt
+    assert "NO_REPLY" in prompt
     assert "Never use sudo" in prompt
+
+
+async def test_tool_call_clears_prior_message_chunks(tmp_path: Path, monkeypatch):
+    proc = _FakeAcpProc()
+
+    async def custom_finish(req_id: int, sid: str) -> None:
+        proc.stdout.push_json(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "working..."}},
+                },
+            }
+        )
+        proc.stdout.push_json(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call"}},
+            }
+        )
+        proc.stdout.push_json(
+            {
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "NO_REPLY"}},
+                },
+            }
+        )
+        proc.stdout.push_json({"jsonrpc": "2.0", "id": req_id, "result": {"stopReason": "end_turn"}})
+
+    proc._finish_prompt = custom_finish
+
+    async def fake_exec(*args, **kwargs):
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+
+    runner = AgyRunner(workspace_dir=tmp_path)
+    res = await runner.run_turn("send photo")
+    await runner.stop()
+
+    assert res.status == "SUCCESS"
+    assert res.text == "NO_REPLY"

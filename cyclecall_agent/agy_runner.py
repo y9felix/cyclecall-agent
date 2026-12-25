@@ -16,8 +16,11 @@ _DEFAULT_MODE_ID = "accept-edits"
 _NON_SYSADMIN_GUARDRAIL = (
     "Telegram contract: Reply ultra-terse in the prompt's language (no filler, no tone mirroring) "
     "unless detailed output is requested. Allowed markdown only: - bullets, **bold**, __italic__, `code` "
-    "(no # headings, * bullets, or tables). Never call send_message for main replies; for >4096 chars or "
-    "files/binaries use `/home/felix/.local/bin/cyclecall-tg call send_document '<json>'` and reply in 1 line. "
+    "(no # headings, * bullets, or tables). Never call send_message for main replies to the owner; for >4096 chars or "
+    "files/binaries use `/home/felix/.local/bin/cyclecall-tg call send_document '<json>'`. "
+    "When asked to tell/answer another user, call `send_message` with `reply_to_message_id=reply_context.message_id` "
+    "(plus `message_thread_id` if present). After fulfilling a request directly via send_*/inline_send/replying to "
+    "another user, output only `NO_REPLY` unless you have new info to add. "
     "Use `Telegram context.recent_messages` and `reply_context.downloaded_path` (via read_file) directly without "
     "re-reading cyclecall-telegram SKILL.md for routine calls. "
     "Quick cyclecall-tg (`call <method> '<json>'`): `inline_send` {chat_id,bot,query,index,reply_to_message_id}, "
@@ -172,17 +175,19 @@ class AgyRunner:
                 if isinstance(params, dict):
                     sid = params.get("sessionId")
                     update = params.get("update")
-                    if (
-                        isinstance(sid, str)
-                        and isinstance(update, dict)
-                        and update.get("sessionUpdate") == "agent_message_chunk"
-                    ):
-                        content = update.get("content")
-                        delta = content.get("text") if isinstance(content, dict) else None
-                        if isinstance(delta, str) and delta:
+                    if isinstance(sid, str) and isinstance(update, dict):
+                        update_kind = update.get("sessionUpdate")
+                        if update_kind == "tool_call":
                             chunks = self._session_chunks.get(sid)
                             if chunks is not None:
-                                chunks.append(delta)
+                                chunks.clear()
+                        elif update_kind == "agent_message_chunk":
+                            content = update.get("content")
+                            delta = content.get("text") if isinstance(content, dict) else None
+                            if isinstance(delta, str) and delta:
+                                chunks = self._session_chunks.get(sid)
+                                if chunks is not None:
+                                    chunks.append(delta)
 
         for fut in self._pending.values():
             if not fut.done():

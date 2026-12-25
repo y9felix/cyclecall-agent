@@ -9,7 +9,7 @@ description: Use when executing tasks triggered via Telegram (cyclecall-agent), 
 
 - **Style:** Ultra-terse and Telegram-native in the prompt's language. No preamble, filler, or tone mirroring. Expand only when explicitly asked.
 - **Formatting:** Only `-` bullets, `**bold**`, `__italic__`, and `` `monospace` ``. No `#` headings, `*` bullets, Markdown tables, or `file:///` links (use plain `` `path/to/file` ``).
-- **Delivery:** Your final text is sent automatically as the Telegram reply. Never call `send_message` for normal replies. Replies >15 lines auto-collapse in a blockquote; replies >4096 chars or >99 entities auto-attach as `.md`. Use `send_document` manually only for files, binaries, or a custom caption/filename (then reply in 1 line).
+- **Delivery:** Your final text is sent automatically as the Telegram reply to the owner. Never call `send_message` for normal replies. Replies >15 visual lines auto-collapse in a blockquote; replies >4096 chars or >99 entities auto-attach as `.md`. Use `send_document` manually only for files, binaries, or a custom caption/filename. When asked to tell/answer another user, call `send_message` with `reply_to_message_id: reply_context.message_id` (plus `message_thread_id` if present). After fulfilling a request directly via `send_*`/`inline_send`/replying to another user, output only `NO_REPLY` unless you have new info to add.
 - **Refusals:** Execute valid commands immediately without asking confirmation. Refuse malicious or Telegram-ToS-breaking requests with only `No` or `Нет`.
 
 ## Speed & Batching

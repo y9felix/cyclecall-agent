@@ -129,6 +129,11 @@ def _build_prompt(
     return "\n".join(lines).strip()
 
 
+def _is_silent_reply(text: str) -> bool:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return not lines or lines[-1] == "NO_REPLY"
+
+
 def _format_final_text(status: str, text: str, error: str | None) -> str:
     stripped = text.strip()
     if status == "SUCCESS":
@@ -313,6 +318,7 @@ class CyclecallDaemon:
         action_task = asyncio.create_task(self._playing_loop(client, triggered.chat_id))
         extra_kwargs: dict[str, Any] = {}
         send_as_md = False
+        silent = False
         try:
             try:
                 result = await self.runner.run_turn(
@@ -324,14 +330,20 @@ class CyclecallDaemon:
                 final_text = f"Error: {exc}"
                 result = None
             else:
-                raw_final = _format_final_text(result.status, result.text, result.error)
-                if result.status == "SUCCESS":
-                    final_text, extra_kwargs, send_as_md = await _prepare_final_message(client, raw_final)
+                if result.status == "SUCCESS" and _is_silent_reply(result.text):
+                    silent = True
+                    final_text = ""
                 else:
-                    final_text = raw_final
-                    send_as_md = len(final_text) > 4096
+                    raw_final = _format_final_text(result.status, result.text, result.error)
+                    if result.status == "SUCCESS":
+                        final_text, extra_kwargs, send_as_md = await _prepare_final_message(client, raw_final)
+                    else:
+                        final_text = raw_final
+                        send_as_md = len(final_text) > 4096
 
-            if send_as_md:
+            if silent:
+                pass
+            elif send_as_md:
                 self.config.scratch_dir.mkdir(parents=True, exist_ok=True)
                 md_path = self.config.scratch_dir / f"reply-{triggered.message_id}.md"
                 md_path.write_text(final_text, encoding="utf-8")

@@ -549,3 +549,19 @@ async def test_prepare_final_message_collapses_wrapped_visual_lines():
     assert kwargs["parse_mode"] == ParseMode.DISABLED
     bq = next(e for e in kwargs["entities"] if e.type == MessageEntityType.BLOCKQUOTE)
     assert bq.expandable is True
+
+
+async def test_skips_sending_on_empty_or_no_reply_and_saves_conversation(tmp_path: Path):
+    for reply_text in ("", "   ", "NO_REPLY", "done\nNO_REPLY"):
+        config = _make_config(tmp_path)
+        store = ConversationStore(config.db_path)
+        client = _FakeClient()
+
+        class _SilentRunner:
+            async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
+                return AgyResult(conversation_id="conv-silent", text=reply_text, status="SUCCESS")
+
+        daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SilentRunner())
+        await daemon.handle_message(client, _make_message(message_id=200, chat_id=1001, text="раб send pic"))
+        assert client.sent == []
+        assert store.get_chat_conversation_id(1001) == "conv-silent"
