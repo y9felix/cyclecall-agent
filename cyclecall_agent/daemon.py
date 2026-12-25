@@ -285,17 +285,6 @@ class CyclecallDaemon:
         if triggered.thread_id is not None:
             send_kwargs["message_thread_id"] = triggered.thread_id
 
-        if triggered.is_clear:
-            self.store.clear_chat_conversation(triggered.chat_id)
-            await _call_with_floodwait(
-                lambda: client.send_message(
-                    chat_id=triggered.chat_id,
-                    text="Cleared",
-                    **send_kwargs,
-                )
-            )
-            return
-
         conversation_id = self.store.get_chat_conversation_id(triggered.chat_id)
 
         downloaded_path = await self._download_reply_media(client, message, triggered)

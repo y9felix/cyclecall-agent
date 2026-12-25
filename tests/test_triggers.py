@@ -282,30 +282,6 @@ def test_ignores_outgoing_message_and_matches_outgoing_reply_target():
     assert triggered.reply_to_message_id == 201
 
 
-def test_parses_clear_command_from_allowed_user_only():
-    allowed = SimpleNamespace(id=6323172, username="felix")
-    other = SimpleNamespace(id=999999, username="stranger")
-
-    clear_msg = _msg(message_id=310, chat_id=-100123, from_user=allowed, text="  /clear  ", message_thread_id=55)
-    triggered = parse_trigger(clear_msg)
-    assert triggered is not None
-    assert triggered.is_clear is True
-    assert triggered.chat_id == -100123
-    assert triggered.message_id == 310
-    assert triggered.thread_id == 55
-    assert triggered.prompt == ""
-
-    assert parse_trigger(_msg(message_id=311, from_user=other, text="/clear")) is None
-    assert parse_trigger(_msg(message_id=312, from_user=allowed, text="/clear", outgoing=True)) is None
-
-    prefixed = parse_trigger(_msg(message_id=313, from_user=allowed, text="раб /clear"))
-    assert prefixed is not None
-    assert prefixed.is_clear is False
-    assert prefixed.prompt == "/clear"
-
-    assert parse_trigger(_msg(message_id=314, from_user=allowed, text="/clear extra")) is None
-
-
 def test_matches_any_allowed_message_in_private_chat_only():
     allowed = SimpleNamespace(id=6323172, username="felix")
     other = SimpleNamespace(id=999999, username="stranger")
