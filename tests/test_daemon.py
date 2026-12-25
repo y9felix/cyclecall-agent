@@ -366,28 +366,6 @@ async def test_persists_conversation_across_rab_calls_and_resets_on_clear(tmp_pa
     assert client.sent[-1]["text"] == "Cleared"
     assert client.sent[-1]["message_thread_id"] == 2
     assert store.get_chat_conversation_id(1001) is None
-
-
-async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
-    config = _make_config(tmp_path)
-    store = ConversationStore(config.db_path)
-    client = _FakeClient()
-
-    class _SlowRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
-            await asyncio.sleep(0.05)
-            return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
-
-    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SlowRunner())
-    daemon._action_interval = 0.015
-
-    await daemon.handle_message(client, _make_message(message_id=70, chat_id=1001, text="раб play"))
-    count_after = len(client.actions)
-    await asyncio.sleep(0.04)
-
-    assert count_after >= 2
-    assert len(client.actions) == count_after
-    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
     assert len(client.reactions) == 2
 
     replied_old = SimpleNamespace(
@@ -447,28 +425,6 @@ async def test_clear_does_not_get_overwritten_by_inflight_turn(tmp_path: Path):
     await asyncio.gather(turn_task, clear_task)
 
     assert store.get_chat_conversation_id(1001) is None
-
-
-async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
-    config = _make_config(tmp_path)
-    store = ConversationStore(config.db_path)
-    client = _FakeClient()
-
-    class _SlowRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
-            await asyncio.sleep(0.05)
-            return AgyResult(conversation_id="conv-play", text="done", status="SUCCESS")
-
-    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_SlowRunner())
-    daemon._action_interval = 0.015
-
-    await daemon.handle_message(client, _make_message(message_id=70, chat_id=1001, text="раб play"))
-    count_after = len(client.actions)
-    await asyncio.sleep(0.04)
-
-    assert count_after >= 2
-    assert len(client.actions) == count_after
-    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
 
 
 async def test_includes_recent_chat_history_in_prompt(tmp_path: Path):

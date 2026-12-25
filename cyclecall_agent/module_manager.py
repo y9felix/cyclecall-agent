@@ -224,7 +224,6 @@ class ModuleManager:
         persisted = self.store.get_module_active(name)
         mod = entry.module if entry is not None else None
         description = _module_meta_str(mod, "__description__") or _first_doc_line(mod)
-        commands = [c.command for c in entry.context._commands] if entry and entry.context else []
         command_docs = (
             [{"command": c.command, "doc": c.doc} for c in entry.context._commands]
             if entry and entry.context
@@ -241,7 +240,6 @@ class ModuleManager:
             "active": entry.active if entry is not None else False,
             "persisted_active": persisted,
             "description": description,
-            "commands": commands,
             "command_docs": command_docs,
             "watchers": watchers,
         }
