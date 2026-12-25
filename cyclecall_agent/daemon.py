@@ -373,6 +373,10 @@ class CyclecallDaemon:
                 await action_task
             except asyncio.CancelledError:
                 pass
+            try:
+                await client.send_chat_action(chat_id=triggered.chat_id, action=ChatAction.CANCEL)
+            except Exception as exc:
+                logger.warning("send_chat_action cancel failed: %s", exc)
 
     async def _playing_loop(self, client: Any, chat_id: int) -> None:
         while True:

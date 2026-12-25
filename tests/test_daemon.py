@@ -308,9 +308,10 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     count_after = len(client.actions)
     await asyncio.sleep(0.04)
 
-    assert count_after >= 2
+    assert count_after >= 3
     assert len(client.actions) == count_after
-    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
+    assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions[:-1])
+    assert client.actions[-1] == {"chat_id": 1001, "action": ChatAction.CANCEL}
 
 
 async def test_auto_collapses_replies_over_15_lines_and_preserves_pre():
