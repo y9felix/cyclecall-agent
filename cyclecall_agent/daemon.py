@@ -345,7 +345,7 @@ class CyclecallDaemon:
                 pass
             elif send_as_md:
                 self.config.scratch_dir.mkdir(parents=True, exist_ok=True)
-                md_path = self.config.scratch_dir / f"reply-{triggered.message_id}.md"
+                md_path = self.config.scratch_dir / f"reply-{triggered.chat_id}-{triggered.message_id}.md"
                 md_path.write_text(final_text, encoding="utf-8")
                 await _call_with_floodwait(
                     lambda p=str(md_path): client.send_document(

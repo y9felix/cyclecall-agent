@@ -149,50 +149,51 @@ class AgyRunner:
 
     async def _read_loop(self, proc: asyncio.subprocess.Process) -> None:
         assert proc.stdout is not None
-        while True:
-            raw_line = await proc.stdout.readline()
-            if not raw_line:
-                break
-            line = raw_line.decode("utf-8", errors="replace").strip()
-            if not line:
-                continue
-            try:
-                msg = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(msg, dict):
-                continue
+        try:
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    msg = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
 
-            req_id = msg.get("id")
-            if isinstance(req_id, int) and req_id in self._pending:
-                fut = self._pending.pop(req_id)
-                if not fut.done():
-                    fut.set_result(msg)
-                continue
+                req_id = msg.get("id")
+                if isinstance(req_id, int) and req_id in self._pending:
+                    fut = self._pending.pop(req_id)
+                    if not fut.done():
+                        fut.set_result(msg)
+                    continue
 
-            if msg.get("method") == "session/update":
-                params = msg.get("params")
-                if isinstance(params, dict):
-                    sid = params.get("sessionId")
-                    update = params.get("update")
-                    if isinstance(sid, str) and isinstance(update, dict):
-                        update_kind = update.get("sessionUpdate")
-                        if update_kind == "tool_call":
-                            chunks = self._session_chunks.get(sid)
-                            if chunks is not None:
-                                chunks.clear()
-                        elif update_kind == "agent_message_chunk":
-                            content = update.get("content")
-                            delta = content.get("text") if isinstance(content, dict) else None
-                            if isinstance(delta, str) and delta:
+                if msg.get("method") == "session/update":
+                    params = msg.get("params")
+                    if isinstance(params, dict):
+                        sid = params.get("sessionId")
+                        update = params.get("update")
+                        if isinstance(sid, str) and isinstance(update, dict):
+                            update_kind = update.get("sessionUpdate")
+                            if update_kind == "tool_call":
                                 chunks = self._session_chunks.get(sid)
                                 if chunks is not None:
-                                    chunks.append(delta)
-
-        for fut in self._pending.values():
-            if not fut.done():
-                fut.set_exception(RuntimeError("acp process exited unexpectedly"))
-        self._pending.clear()
+                                    chunks.clear()
+                            elif update_kind == "agent_message_chunk":
+                                content = update.get("content")
+                                delta = content.get("text") if isinstance(content, dict) else None
+                                if isinstance(delta, str) and delta:
+                                    chunks = self._session_chunks.get(sid)
+                                    if chunks is not None:
+                                        chunks.append(delta)
+        finally:
+            for fut in self._pending.values():
+                if not fut.done():
+                    fut.set_exception(RuntimeError("acp process exited unexpectedly"))
+            self._pending.clear()
 
     async def _rpc(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         proc = self._proc

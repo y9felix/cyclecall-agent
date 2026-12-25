@@ -255,20 +255,27 @@ class ModuleManager:
     async def _load_locked(self, name: str, force_activate: bool = False) -> dict[str, Any]:
         valid = _validate_module_name(name)
         path = self._module_path(valid)
-        if valid in self._modules:
-            await self._unload_locked(valid)
-
         sys_name = self._sys_name(valid)
         spec = importlib.util.spec_from_file_location(sys_name, path)
         if spec is None or spec.loader is None:
             raise ImportError(f"Cannot load spec for '{valid}'")
         mod = importlib.util.module_from_spec(spec)
+        prev_sys_mod = sys.modules.get(sys_name)
         sys.modules[sys_name] = mod
         try:
             spec.loader.exec_module(mod)
+            if not callable(getattr(mod, "setup", None)):
+                raise ValueError(f"Module '{valid}' must define setup(ctx)")
         except BaseException:
-            sys.modules.pop(sys_name, None)
+            if prev_sys_mod is not None:
+                sys.modules[sys_name] = prev_sys_mod
+            else:
+                sys.modules.pop(sys_name, None)
             raise
+
+        if valid in self._modules:
+            await self._unload_locked(valid)
+        sys.modules[sys_name] = mod
 
         entry = _LoadedModule(name=valid, path=path, module=mod, active=False)
         persisted = self.store.get_module_active(valid)
@@ -373,7 +380,8 @@ class ModuleManager:
         lines.append("<b>Modules</b>")
         if not mods:
             lines.append("<i>None</i>")
-            return f"<blockquote expandable>{'\n'.join(lines)}</blockquote>"
+            body = "\n".join(lines)
+            return f"<blockquote expandable>{body}</blockquote>"
 
         blocks: list[str] = []
         for m in mods:
@@ -383,7 +391,8 @@ class ModuleManager:
             block.extend(self._format_module_entries(m))
             blocks.append("\n".join(block))
         lines.append("\n\n".join(blocks))
-        return f"<blockquote expandable>{'\n'.join(lines)}</blockquote>"
+        body = "\n".join(lines)
+        return f"<blockquote expandable>{body}</blockquote>"
 
     async def _handle_builtin(self, client: Any, message: Any, cmd: str, args: str) -> None:
         chat_id = getattr(getattr(message, "chat", None), "id", None)
