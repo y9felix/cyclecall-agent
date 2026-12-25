@@ -127,10 +127,7 @@ def parse_trigger(
     if reply_to_message_id is None and reply_msg is not None:
         reply_to_message_id = getattr(reply_msg, "id", None)
 
-    if reply_msg is not None and (
-        getattr(reply_msg, "service", False)
-        or (getattr(message, "topic_message", False) and thread_id is not None and reply_to_message_id == thread_id)
-    ):
+    if reply_msg is not None and getattr(reply_msg, "service", False):
         reply_msg = None
         reply_to_message_id = None
 

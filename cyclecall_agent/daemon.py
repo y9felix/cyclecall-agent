@@ -7,54 +7,20 @@ from uuid import uuid4
 from pyrogram import Client, idle
 from pyrogram.enums import ChatAction, MessageEntityType, ParseMode
 from pyrogram.errors import FloodWait
-from pyrogram.handlers import CallbackQueryHandler, InlineQueryHandler, MessageHandler
+from pyrogram.handlers import MessageHandler
 from pyrogram.parser import Parser
-from pyrogram.types import (
-    InlineQueryResultArticle,
-    InputTextMessageContent,
-    MessageEntity,
-)
+from pyrogram.types import MessageEntity
 
 from cyclecall_agent.agy_runner import AgyRunner
 from cyclecall_agent.config import Config, load_config
 from cyclecall_agent.module_manager import ModuleManager
-from cyclecall_agent.mtproto_bridge import (
-    InlineCardStore,
-    MtprotoBridge,
-    build_inline_keyboard,
-)
+from cyclecall_agent.mtproto_bridge import MtprotoBridge
 from cyclecall_agent.store import ConversationStore
 from cyclecall_agent.triggers import TriggeredMessage, parse_trigger
 
 
 _MAX_FLOOD_RETRIES = 5
 logger = logging.getLogger(__name__)
-
-
-def split_telegram_text(text: str, limit: int = 4096) -> list[str]:
-    if limit <= 0:
-        raise ValueError("limit must be positive")
-    if not text:
-        return [""]
-
-    chunks: list[str] = []
-    remaining = text
-    while remaining:
-        if len(remaining) <= limit:
-            chunks.append(remaining)
-            break
-
-        split_at = remaining.rfind("\n", 0, limit)
-        if split_at > 0:
-            cut = split_at + 1
-        else:
-            split_at = remaining.rfind(" ", 0, limit)
-            cut = split_at + 1 if split_at > 0 else limit
-
-        chunks.append(remaining[:cut])
-        remaining = remaining[cut:]
-
-    return chunks
 
 
 def _format_history_sender(msg: Any) -> str:
@@ -180,6 +146,7 @@ _RAW_ENTITY_TYPES: dict[str, MessageEntityType] = {
     "MessageEntitySpoiler": MessageEntityType.SPOILER,
     "MessageEntityTextUrl": MessageEntityType.TEXT_LINK,
     "MessageEntityBlockquote": MessageEntityType.BLOCKQUOTE,
+    "MessageEntityPre": MessageEntityType.PRE,
 }
 
 
@@ -190,11 +157,11 @@ async def _prepare_final_message(
     limit: int = 4096,
 ) -> tuple[str, dict[str, Any], bool]:
     if text.startswith("**>") or text.startswith(">"):
-        return text, {}, False
+        return text, {}, len(text) > limit
     try:
         parsed = await Parser(client).parse(text, ParseMode.MARKDOWN)
     except Exception:
-        return text, {}, False
+        return text, {}, len(text) > limit
 
     plain_text = parsed.get("message", text)
     raw_entities = parsed.get("entities") or []
@@ -202,28 +169,23 @@ async def _prepare_final_message(
     has_blockquote = False
     for ent in raw_entities:
         if isinstance(ent, MessageEntity):
-            ent_type = ent.type
-            expandable = ent.expandable
-            url = ent.url
-        else:
-            cls_name = type(ent).__name__
-            ent_type = MessageEntityType.PRE if cls_name == "MessageEntityPre" else _RAW_ENTITY_TYPES.get(cls_name)
-            if ent_type is None:
-                continue
-            expandable = getattr(ent, "collapsed", None)
-            url = getattr(ent, "url", None)
-
-        if ent_type == MessageEntityType.PRE:
-            entities.append(MessageEntity(type=MessageEntityType.CODE, offset=ent.offset, length=ent.length))
-        elif isinstance(ent, MessageEntity):
-            if ent_type == MessageEntityType.BLOCKQUOTE:
+            if ent.type == MessageEntityType.BLOCKQUOTE:
                 has_blockquote = True
             entities.append(ent)
         else:
+            ent_type = _RAW_ENTITY_TYPES.get(type(ent).__name__)
+            if ent_type is None:
+                continue
             if ent_type == MessageEntityType.BLOCKQUOTE:
                 has_blockquote = True
             entities.append(
-                MessageEntity(type=ent_type, offset=ent.offset, length=ent.length, expandable=expandable, url=url)
+                MessageEntity(
+                    type=ent_type,
+                    offset=ent.offset,
+                    length=ent.length,
+                    expandable=getattr(ent, "collapsed", None),
+                    url=getattr(ent, "url", None),
+                )
             )
 
     max_entities = 99 if (not has_blockquote and len(plain_text.splitlines()) > max_lines) else 100
@@ -268,14 +230,12 @@ class CyclecallDaemon:
         client: Any,
         store: ConversationStore,
         runner: AgyRunner,
-        card_store: InlineCardStore | None = None,
         module_manager: ModuleManager | None = None,
     ) -> None:
         self.config = config
         self.client = client
         self.store = store
         self.runner = runner
-        self.card_store = card_store if card_store is not None else InlineCardStore()
         self.module_manager = module_manager
         self._action_interval = 4.0
         self._chat_locks: dict[int, asyncio.Lock] = {}
@@ -372,6 +332,7 @@ class CyclecallDaemon:
                     final_text, extra_kwargs, send_as_md = await _prepare_final_message(client, raw_final)
                 else:
                     final_text = raw_final
+                    send_as_md = len(final_text) > 4096
 
             if send_as_md:
                 self.config.scratch_dir.mkdir(parents=True, exist_ok=True)
@@ -386,17 +347,14 @@ class CyclecallDaemon:
                     )
                 )
             else:
-                chunks = split_telegram_text(final_text, limit=4096)
-
-                for idx, chunk in enumerate(chunks):
-                    chunk_kwargs = {**send_kwargs, **(extra_kwargs if idx == 0 else {})}
-                    await _call_with_floodwait(
-                        lambda text_chunk=chunk, kw=chunk_kwargs: client.send_message(
-                            chat_id=triggered.chat_id,
-                            text=text_chunk,
-                            **kw,
-                        )
+                await _call_with_floodwait(
+                    lambda: client.send_message(
+                        chat_id=triggered.chat_id,
+                        text=final_text,
+                        **send_kwargs,
+                        **extra_kwargs,
                     )
+                )
 
             if result is not None and result.conversation_id:
                 self.store.save_chat_conversation_id(triggered.chat_id, result.conversation_id)
@@ -416,96 +374,6 @@ class CyclecallDaemon:
                 return
             await asyncio.sleep(self._action_interval)
 
-    async def handle_inline_query(self, bot_client: Any, inline_query: Any) -> None:
-        from_user = getattr(inline_query, "from_user", None)
-        uid = getattr(from_user, "id", None)
-        if uid not in {self.config.self_user_id, self.config.allowed_user_id}:
-            await bot_client.answer_inline_query(inline_query.id, [], cache_time=0, is_personal=True)
-            return
-
-        query_text = str(getattr(inline_query, "query", "") or "")
-        if not query_text.startswith("__cc:"):
-            await bot_client.answer_inline_query(inline_query.id, [], cache_time=0, is_personal=True)
-            return
-
-        token = query_text[5:]
-        card = self.card_store.pop(token)
-        if card is None:
-            await bot_client.answer_inline_query(inline_query.id, [], cache_time=0, is_personal=True)
-            return
-
-        markup = build_inline_keyboard(card["buttons"])
-        article = InlineQueryResultArticle(
-            id=token,
-            title=card.get("title") or "Menu",
-            description=card.get("description") or "",
-            input_message_content=InputTextMessageContent(card["text"]),
-            reply_markup=markup,
-        )
-        await bot_client.answer_inline_query(inline_query.id, [article], cache_time=0, is_personal=True)
-
-    async def handle_callback_query(self, bot_client: Any, callback_query: Any) -> None:
-        if self.module_manager is not None:
-            if await self.module_manager.dispatch_callback(bot_client, callback_query):
-                return
-
-        from_user = getattr(callback_query, "from_user", None)
-        uid = getattr(from_user, "id", None)
-        if uid != self.config.allowed_user_id:
-            try:
-                await bot_client.answer_callback_query(callback_query.id, text="Not allowed", show_alert=True)
-            except Exception:
-                logger.warning("answer_callback_query failed for unauthorized user")
-            return
-
-        data = getattr(callback_query, "data", None)
-        if not data:
-            try:
-                await bot_client.answer_callback_query(callback_query.id, text="", show_alert=False)
-            except Exception:
-                logger.warning("answer_callback_query failed")
-            return
-
-        msg = getattr(callback_query, "message", None)
-        chat = getattr(msg, "chat", None) if msg is not None else None
-        chat_id = getattr(chat, "id", None)
-        message_id = getattr(msg, "id", None)
-        inline_message_id = getattr(callback_query, "inline_message_id", None)
-
-        lines = [
-            f"Callback button clicked: {data}",
-            "Respond via `bot_call` (`answer_callback_query`, `edit_inline_text`, or `edit_message_text`) rather than plain text.",
-            "",
-            "Telegram context:",
-            f"- callback_query_id: {callback_query.id}",
-            f"- callback_data: {data}",
-        ]
-        if chat_id is not None:
-            lines.append(f"- chat_id: {chat_id}")
-        if message_id is not None:
-            lines.append(f"- message_id: {message_id}")
-        if inline_message_id is not None:
-            lines.append(f"- inline_message_id: {inline_message_id}")
-
-        lock_key = chat_id if isinstance(chat_id, int) else 0
-        lock = self._chat_locks.setdefault(lock_key, asyncio.Lock())
-        async with lock:
-            conversation_id = self.store.get_chat_conversation_id(chat_id) if isinstance(chat_id, int) else None
-            try:
-                result = await self.runner.run_turn(prompt="\n".join(lines), conversation_id=conversation_id)
-                if result.status != "SUCCESS":
-                    logger.warning("callback run_turn status=%s error=%s", result.status, result.error)
-                if isinstance(chat_id, int) and result.conversation_id:
-                    self.store.save_chat_conversation_id(chat_id, result.conversation_id)
-            except Exception:
-                logger.exception("callback run_turn failed")
-            finally:
-                try:
-                    await bot_client.answer_callback_query(callback_query.id, text="", show_alert=False)
-                except Exception:
-                    pass
-
-
 async def run_daemon(config: Config) -> None:
     config.session_path.parent.mkdir(parents=True, exist_ok=True)
     config.scratch_dir.mkdir(parents=True, exist_ok=True)
@@ -518,52 +386,26 @@ async def run_daemon(config: Config) -> None:
     )
     store = ConversationStore(config.db_path)
     runner = AgyRunner(config.workspace_dir)
-    card_store = InlineCardStore()
-    module_manager = ModuleManager(config=config, client=client, store=store, card_store=card_store)
+    module_manager = ModuleManager(config=config, client=client, store=store)
     daemon = CyclecallDaemon(
         config=config,
         client=client,
         store=store,
         runner=runner,
-        card_store=card_store,
         module_manager=module_manager,
     )
     client.add_handler(MessageHandler(daemon.handle_message))
 
-    bot_client: Client | None = None
-    bot_username: str | None = None
-    if config.bot_token:
-        bot_client = Client(
-            name="cyclecall-bot",
-            api_id=config.api_id,
-            api_hash=config.api_hash,
-            bot_token=config.bot_token,
-            in_memory=True,
-        )
-        bot_client.add_handler(InlineQueryHandler(daemon.handle_inline_query))
-        bot_client.add_handler(CallbackQueryHandler(daemon.handle_callback_query))
-
     bridge: MtprotoBridge | None = None
     client_started = False
-    bot_started = False
     try:
         await runner.start()
         await client.start()
         client_started = True
-        if bot_client is not None:
-            await bot_client.start()
-            bot_started = True
-            bot_me = await bot_client.get_me()
-            bot_username = getattr(bot_me, "username", None)
-            module_manager.set_bot(bot_client, bot_username)
-
         await module_manager.load_all()
         bridge = MtprotoBridge(
             client=client,
             socket_path=config.socket_path,
-            bot_client=bot_client,
-            bot_username=bot_username,
-            card_store=card_store,
             module_manager=module_manager,
         )
         await bridge.start()
@@ -578,11 +420,6 @@ async def run_daemon(config: Config) -> None:
                 await bridge.stop()
             except Exception:
                 logger.exception("bridge stop failed")
-        if bot_client is not None and bot_started:
-            try:
-                await bot_client.stop()
-            except Exception:
-                logger.exception("bot_client stop failed")
         if client_started:
             try:
                 await client.stop()

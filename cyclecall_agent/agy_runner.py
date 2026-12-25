@@ -21,7 +21,6 @@ _NON_SYSADMIN_GUARDRAIL = (
     "Use `Telegram context.recent_messages` and `reply_context.downloaded_path` (via read_file) directly without "
     "re-reading cyclecall-telegram SKILL.md for routine calls. "
     "Quick cyclecall-tg (`call <method> '<json>'`): `inline_send` {chat_id,bot,query,index,reply_to_message_id}, "
-    "`bot_inline_send` {chat_id,text,buttons}, `bot_call` {method,kwargs}, "
     "`module_list`, `module_load`/`module_unload`/`module_activate`/`module_deactivate` {name}, "
     "(new modules: set `__description__` and `doc=` on `@ctx.command`/`@ctx.on_message`), "
     "`send_document`, `send_photo`, `send_media_group`, `get_chat_history`, `search_messages`, `raw_invoke`. "

@@ -6,7 +6,6 @@ from types import SimpleNamespace
 import pytest
 
 from cyclecall_agent.config import Config
-from cyclecall_agent.mtproto_bridge import InlineCardStore
 from cyclecall_agent.store import ConversationStore
 
 
@@ -66,7 +65,7 @@ async def test_load_unload_activate_deactivate_and_reload(tmp_path: Path):
         encoding="utf-8",
     )
 
-    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    mgr = ModuleManager(config=cfg, client=client, store=store)
     info = await mgr.load("greeter")
     assert info["active"] is True
     assert info["loaded"] is True
@@ -115,7 +114,7 @@ async def test_validation_broken_module_and_builtin_commands(tmp_path: Path):
         encoding="utf-8",
     )
 
-    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    mgr = ModuleManager(config=cfg, client=client, store=store)
     with pytest.raises(ValueError):
         await mgr.load("../evil")
     with pytest.raises(ValueError):
@@ -148,7 +147,7 @@ async def test_validation_broken_module_and_builtin_commands(tmp_path: Path):
     assert await mgr.dispatch_message(client, _msg(".unload ping")) is True
 
 
-async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
+async def test_module_metadata_docs_and_watchers(tmp_path: Path):
     from cyclecall_agent.module_manager import ModuleManager
 
     cfg = _make_config(tmp_path)
@@ -156,8 +155,6 @@ async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
     client = _FakeClient()
     (cfg.modules_dir / "meta.py").write_text(
         "__description__ = 'sample metadata module'\n"
-        "__version__ = '1.2'\n"
-        "__author__ = '@tester'\n"
         "def setup(ctx):\n"
         "    @ctx.command('hello', doc='say hi <name>')\n"
         "    async def _hello(client, message, args):\n"
@@ -180,7 +177,7 @@ async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
         encoding="utf-8",
     )
 
-    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    mgr = ModuleManager(config=cfg, client=client, store=store)
     await mgr.load("meta")
     await mgr.load("moddoc")
 
@@ -191,18 +188,6 @@ async def test_module_metadata_docs_watchers_and_detail_view(tmp_path: Path):
     assert "\n  <code>.doccmd</code> — from handler docstring" in index_text
     assert "\n  <i>watcher</i> — watches messages" in index_text
     assert "\n\n<b>moddoc</b> <i>(active)</i> — docstring summary" in index_text
-
-    assert await mgr.dispatch_message(client, _msg(".modules meta")) is True
-    detail_text = client.sent[-1][1]
-    assert "<b>meta</b> <i>(active)</i>" in detail_text
-    assert "sample metadata module" in detail_text
-    assert "<i>version: 1.2 | author: @tester</i>" in detail_text
-    assert "  <code>.hello</code> — say hi &lt;name&gt;" in detail_text
-    assert "  <code>.doccmd</code> — from handler docstring" in detail_text
-    assert "  <i>watcher</i> — watches messages" in detail_text
-
-    assert await mgr.dispatch_message(client, _msg(".modules missing")) is True
-    assert "Error:" in client.sent[-1][1]
 
 
 async def test_watchers_skip_outgoing_run_in_background_and_cancel_on_unload(tmp_path: Path):
@@ -231,7 +216,7 @@ async def test_watchers_skip_outgoing_run_in_background_and_cancel_on_unload(tmp
         encoding="utf-8",
     )
 
-    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    mgr = ModuleManager(config=cfg, client=client, store=store)
     await mgr.load("watch")
     mod = sys.modules["cyclecall_modules.watch"]
     mod.hooks["started"] = started
@@ -247,42 +232,6 @@ async def test_watchers_skip_outgoing_run_in_background_and_cancel_on_unload(tmp
 
     await mgr.unload("watch")
     assert cancelled.is_set()
-
-
-async def test_callback_dispatch_auth_and_prefix(tmp_path: Path):
-    from cyclecall_agent.module_manager import ModuleManager
-
-    cfg = _make_config(tmp_path)
-    store = ConversationStore(cfg.db_path)
-    client = _FakeClient()
-    (cfg.modules_dir / "cb.py").write_text(
-        "def setup(ctx):\n"
-        "    @ctx.on_callback(prefix='mod:')\n"
-        "    async def _cb(bot_client, callback_query):\n"
-        "        await bot_client.answer_callback_query(callback_query.id, text='mod-ok')\n",
-        encoding="utf-8",
-    )
-
-    class _Bot:
-        def __init__(self):
-            self.answers = []
-
-        async def answer_callback_query(self, qid, text="", show_alert=False):
-            self.answers.append((qid, text, show_alert))
-
-    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
-    await mgr.load("cb")
-    bot = _Bot()
-
-    other_cb = SimpleNamespace(id="1", from_user=SimpleNamespace(id=999), data="mod:go")
-    assert await mgr.dispatch_callback(bot, other_cb) is False
-
-    non_matching = SimpleNamespace(id="2", from_user=SimpleNamespace(id=6323172), data="agent:go")
-    assert await mgr.dispatch_callback(bot, non_matching) is False
-
-    matching = SimpleNamespace(id="3", from_user=SimpleNamespace(id=6323172), data="mod:go")
-    assert await mgr.dispatch_callback(bot, matching) is True
-    assert bot.answers == [("3", "mod-ok", False)]
 
 
 async def test_activate_deactivate_missing_and_teardown_exception(tmp_path: Path):
@@ -301,7 +250,7 @@ async def test_activate_deactivate_missing_and_teardown_exception(tmp_path: Path
         encoding="utf-8",
     )
 
-    mgr = ModuleManager(config=cfg, client=client, store=store, card_store=InlineCardStore())
+    mgr = ModuleManager(config=cfg, client=client, store=store)
     with pytest.raises(FileNotFoundError):
         await mgr.activate("missing")
     with pytest.raises(FileNotFoundError):

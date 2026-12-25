@@ -7,7 +7,7 @@ from pyrogram.errors import FloodWait
 
 from cyclecall_agent.agy_runner import AgyResult
 from cyclecall_agent.config import Config, DEFAULT_ALLOWED_USER_ID, DEFAULT_SELF_USER_ID
-from cyclecall_agent.daemon import CyclecallDaemon, _prepare_final_message, split_telegram_text
+from cyclecall_agent.daemon import CyclecallDaemon, _prepare_final_message
 from cyclecall_agent.store import ConversationStore
 
 
@@ -111,18 +111,6 @@ class _FakeClient:
         out_path.write_bytes(b"media-bytes")
         self.downloads.append({"message": message, "file_name": file_name, "out_path": str(out_path)})
         return str(out_path)
-
-
-def test_splits_long_output_at_4096_chars():
-    text = ("word " * 1800).strip()
-    assert len(text) >= 8999
-
-    chunks = split_telegram_text(text, limit=4096)
-
-    assert len(chunks) >= 3
-    assert all(len(chunk) <= 4096 for chunk in chunks)
-    reconstructed = "".join(chunks)
-    assert reconstructed == text
 
 
 async def test_reacts_with_whale_and_handles_floodwait_on_send(tmp_path: Path):
@@ -325,7 +313,7 @@ async def test_sends_playing_chat_action_while_running_turn(tmp_path: Path):
     assert all(a == {"chat_id": 1001, "action": ChatAction.PLAYING} for a in client.actions)
 
 
-async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
+async def test_auto_collapses_replies_over_15_lines_and_preserves_pre():
     short = "\n".join(f"line {i}" for i in range(10))
     text_short, kwargs_short, send_as_md_short = await _prepare_final_message(None, short)
     assert text_short == short
@@ -339,8 +327,7 @@ async def test_auto_collapses_replies_over_15_lines_and_converts_pre_to_code():
     assert text_long == body
     assert kwargs_long["parse_mode"] == ParseMode.DISABLED
     types = [e.type for e in kwargs_long["entities"]]
-    assert MessageEntityType.PRE not in types
-    assert MessageEntityType.CODE in types
+    assert MessageEntityType.PRE in types
     assert MessageEntityType.BLOCKQUOTE in types
     bq = next(e for e in kwargs_long["entities"] if e.type == MessageEntityType.BLOCKQUOTE)
     assert bq.expandable is True
@@ -574,97 +561,7 @@ async def test_recent_chat_history_failure_degrades_gracefully(tmp_path: Path):
     assert "recent_messages:" not in runner.calls[0]["prompt"]
 
 
-async def test_inline_query_handler_authorizes_and_renders_card(tmp_path: Path):
-    from cyclecall_agent.mtproto_bridge import InlineCardStore
-    from pyrogram.types import InlineKeyboardMarkup, InlineQueryResultArticle
-
-    config = _make_config(tmp_path)
-    store = ConversationStore(config.db_path)
-    card_store = InlineCardStore()
-    token = card_store.put(
-        {
-            "title": "Action",
-            "description": "desc",
-            "text": "Choose option",
-            "buttons": [[{"text": "OK", "callback_data": "ok:1"}]],
-        }
-    )
-
-    class _NoopRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
-            raise AssertionError("should not run")
-
-    class _FakeBotClient:
-        def __init__(self):
-            self.answers = []
-
-        async def answer_inline_query(self, inline_query_id, results, cache_time=0, is_personal=True):
-            self.answers.append((inline_query_id, results, cache_time, is_personal))
-
-    daemon = CyclecallDaemon(config=config, client=_FakeClient(), store=store, runner=_NoopRunner(), card_store=card_store)
-    bot_client = _FakeBotClient()
-
-    unauth_q = SimpleNamespace(id="iq-1", from_user=SimpleNamespace(id=999999), query=f"__cc:{token}")
-    await daemon.handle_inline_query(bot_client, unauth_q)
-    assert bot_client.answers[-1][1] == []
-
-    auth_q = SimpleNamespace(id="iq-2", from_user=SimpleNamespace(id=config.self_user_id), query=f"__cc:{token}")
-    await daemon.handle_inline_query(bot_client, auth_q)
-    results = bot_client.answers[-1][1]
-    assert len(results) == 1
-    assert isinstance(results[0], InlineQueryResultArticle)
-    assert isinstance(results[0].reply_markup, InlineKeyboardMarkup)
-
-
-async def test_callback_query_handler_enforces_allowed_user_and_routes_turn(tmp_path: Path):
-    config = _make_config(tmp_path)
-    store = ConversationStore(config.db_path)
-
-    class _CaptureRunner:
-        def __init__(self):
-            self.calls = []
-
-        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
-            self.calls.append({"prompt": prompt, "conversation_id": conversation_id})
-            return AgyResult(conversation_id="conv-cb", text="handled", status="SUCCESS")
-
-    class _FakeBotClient:
-        def __init__(self):
-            self.answers = []
-
-        async def answer_callback_query(self, callback_query_id, text="", show_alert=False):
-            self.answers.append((callback_query_id, text, show_alert))
-
-    runner = _CaptureRunner()
-    daemon = CyclecallDaemon(config=config, client=_FakeClient(), store=store, runner=runner)
-    bot_client = _FakeBotClient()
-
-    unauth_cb = SimpleNamespace(
-        id="cb-1",
-        from_user=SimpleNamespace(id=999999),
-        data="act:go",
-        inline_message_id="im-1",
-        message=None,
-    )
-    await daemon.handle_callback_query(bot_client, unauth_cb)
-    assert bot_client.answers[-1] == ("cb-1", "Not allowed", True)
-    assert runner.calls == []
-
-    auth_cb = SimpleNamespace(
-        id="cb-2",
-        from_user=SimpleNamespace(id=config.allowed_user_id),
-        data="act:go",
-        inline_message_id="im-1",
-        message=None,
-    )
-    await daemon.handle_callback_query(bot_client, auth_cb)
-    assert bot_client.answers[-1] == ("cb-2", "", False)
-    assert len(runner.calls) == 1
-    assert "act:go" in runner.calls[0]["prompt"]
-    assert "im-1" in runner.calls[0]["prompt"]
-
-
-async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp_path: Path):
+async def test_daemon_routes_dot_commands_before_runner(tmp_path: Path):
     from cyclecall_agent.module_manager import ModuleManager
 
     config = _make_config(tmp_path)
@@ -673,10 +570,7 @@ async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp
         "def setup(ctx):\n"
         "    @ctx.command('echo')\n"
         "    async def _echo(client, message, args):\n"
-        "        await client.send_message(message.chat.id, f'echo:{args}')\n"
-        "    @ctx.on_callback(prefix='ec:')\n"
-        "    async def _cb(bot_client, cb):\n"
-        "        await bot_client.answer_callback_query(cb.id, text='mod-cb')\n",
+        "        await client.send_message(message.chat.id, f'echo:{args}')\n",
         encoding="utf-8",
     )
     store = ConversationStore(config.db_path)
@@ -684,14 +578,7 @@ async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp
 
     class _FailIfCalledRunner:
         async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
-            raise AssertionError("runner should not be called for module command/callback")
-
-    class _FakeBot:
-        def __init__(self):
-            self.answers = []
-
-        async def answer_callback_query(self, qid, text="", show_alert=False):
-            self.answers.append((qid, text, show_alert))
+            raise AssertionError("runner should not be called for module command")
 
     mgr = ModuleManager(config=config, client=client, store=store)
     await mgr.load_all()
@@ -699,47 +586,6 @@ async def test_daemon_routes_dot_commands_and_module_callbacks_before_runner(tmp
 
     await daemon.handle_message(client, _make_message(message_id=90, chat_id=1001, text=".echo hello"))
     assert client.sent[-1]["text"] == "echo:hello"
-
-    bot = _FakeBot()
-    cb = SimpleNamespace(id="cb-90", from_user=SimpleNamespace(id=config.allowed_user_id), data="ec:1")
-    await daemon.handle_callback_query(bot, cb)
-    assert bot.answers == [("cb-90", "mod-cb", False)]
-
-
-async def test_daemon_allows_allow_others_module_callback(tmp_path: Path):
-    from cyclecall_agent.module_manager import ModuleManager
-
-    config = _make_config(tmp_path)
-    config.modules_dir.mkdir(parents=True, exist_ok=True)
-    (config.modules_dir / "pubcb.py").write_text(
-        "def setup(ctx):\n"
-        "    @ctx.on_callback(prefix='pub:', allow_others=True)\n"
-        "    async def _cb(bot_client, cb):\n"
-        "        await bot_client.answer_callback_query(cb.id, text='public-ok')\n",
-        encoding="utf-8",
-    )
-    store = ConversationStore(config.db_path)
-    client = _FakeClient()
-
-    class _NoopRunner:
-        async def run_turn(self, prompt: str, conversation_id: str | None = None) -> AgyResult:
-            raise AssertionError("runner should not run")
-
-    class _FakeBot:
-        def __init__(self):
-            self.answers = []
-
-        async def answer_callback_query(self, qid, text="", show_alert=False):
-            self.answers.append((qid, text, show_alert))
-
-    mgr = ModuleManager(config=config, client=client, store=store)
-    await mgr.load_all()
-    daemon = CyclecallDaemon(config=config, client=client, store=store, runner=_NoopRunner(), module_manager=mgr)
-
-    bot = _FakeBot()
-    cb = SimpleNamespace(id="cb-pub", from_user=SimpleNamespace(id=999999), data="pub:1")
-    await daemon.handle_callback_query(bot, cb)
-    assert bot.answers == [("cb-pub", "public-ok", False)]
 
 
 async def test_over_entity_or_char_limit_sends_markdown_document(tmp_path: Path):

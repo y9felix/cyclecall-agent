@@ -1,5 +1,4 @@
 import base64
-from collections import OrderedDict
 from collections.abc import Mapping
 import dataclasses
 from datetime import date, datetime, timedelta, timezone
@@ -9,14 +8,10 @@ from io import BytesIO
 import os
 from pathlib import Path, PurePath
 from typing import Any
-from uuid import uuid4
 
 from aiohttp import web
 from pyrogram import Client, raw
 from pyrogram.types import (
-    BotCommand,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
     InputMediaAnimation,
     InputMediaAudio,
     InputMediaDocument,
@@ -25,230 +20,8 @@ from pyrogram.types import (
 )
 
 
-ALLOWED_METHODS: tuple[str, ...] = (
-    "get_me",
-    "get_dialogs",
-    "get_chat",
-    "get_chat_history",
-    "search_messages",
-    "search_global",
-    "get_messages",
-    "get_discussion_message",
-    "get_discussion_replies",
-    "send_message",
-    "send_document",
-    "send_photo",
-    "send_audio",
-    "send_video",
-    "send_voice",
-    "send_video_note",
-    "send_animation",
-    "send_sticker",
-    "send_media_group",
-    "send_poll",
-    "vote_poll",
-    "copy_message",
-    "copy_media_group",
-    "edit_message_text",
-    "delete_messages",
-    "forward_messages",
-    "send_reaction",
-    "pin_chat_message",
-    "unpin_chat_message",
-    "read_chat_history",
-    "get_inline_bot_results",
-    "send_inline_bot_result",
-    "request_callback_answer",
-    "get_users",
-    "resolve_peer",
-    "get_common_chats",
-    "get_contacts",
-    "get_folders",
-    "get_chat_members",
-    "get_chat_member",
-    "get_chat_online_count",
-    "get_chat_event_log",
-    "get_forum_topics",
-    "create_forum_topic",
-    "close_forum_topic",
-    "reopen_forum_topic",
-    "ban_chat_member",
-    "unban_chat_member",
-    "restrict_chat_member",
-    "promote_chat_member",
-    "set_chat_title",
-    "set_chat_description",
-    "create_chat_invite_link",
-    "export_chat_invite_link",
-    "join_chat",
-    "leave_chat",
-    "download_media",
-    "get_favorite_stickers",
-    "get_recent_stickers",
-    "get_sticker_set",
-    "search_stickers",
-    "search_sticker_sets",
-    "get_custom_emoji_stickers",
-    "get_media_group",
-    "get_scheduled_messages",
-    "get_chat_history_count",
-    "get_chat_members_count",
-    "get_chat_photos",
-    "get_similar_channels",
-    "search_contacts",
-    "search_posts",
-    "translate_text",
-    "translate_message_text",
-    "summarize_message",
-    "send_dice",
-    "send_location",
-    "send_contact",
-    "send_venue",
-    "send_web_page",
-    "send_cached_media",
-    "edit_message_caption",
-    "edit_message_media",
-    "edit_message_reply_markup",
-    "forward_media_group",
-    "stop_poll",
-    "retract_vote",
-    "read_mentions",
-    "read_reactions",
-    "archive_chats",
-    "unarchive_chats",
-    "add_to_gifs",
-    "get_top_chats",
-    "get_all_stories",
-    "get_chat_stories",
-    "get_stories",
-    "view_stories",
-    "view_messages",
-    "send_chat_action",
-    "get_dialogs_count",
-    "get_chat_photos_count",
-    "get_chat_audios",
-    "get_chat_audios_count",
-    "get_chat_settings",
-    "get_contacts_count",
-    "get_discussion_replies_count",
-    "get_forum_topics_by_id",
-    "search_messages_count",
-    "search_global_count",
-    "search_posts_count",
-    "get_send_as_chats",
-    "get_personal_channels",
-    "get_boosts_status",
-    "get_boosts",
-    "get_available_effects",
-    "get_default_emoji_statuses",
-    "get_app_config",
-    "get_chat_invite_link",
-    "get_chat_invite_link_joiners",
-    "get_chat_invite_link_joiners_count",
-    "get_chat_join_requests",
-    "get_chat_admins_with_invite_links",
-    "get_chat_admin_invite_links",
-    "get_chat_admin_invite_links_count",
-    "send_live_photo",
-    "send_checklist",
-    "add_checklist_tasks",
-    "mark_checklist_tasks_as_done",
-    "edit_message_checklist",
-    "add_poll_option",
-    "delete_poll_option",
-    "compose_text_with_ai",
-    "fix_text_with_ai",
-    "mark_chat_unread",
-    "unpin_all_chat_messages",
-    "unpin_all_forum_topic_messages",
-    "delete_message_reaction",
-    "delete_all_message_reactions",
-    "start_bot",
-    "add_chat_members",
-    "edit_forum_topic",
-    "pin_forum_topic",
-    "close_general_forum_topic",
-    "reopen_general_forum_topic",
-    "hide_general_forum_topic",
-    "unhide_general_forum_topic",
-    "toggle_forum_topics",
-    "set_slow_mode",
-    "set_administrator_title",
-    "set_chat_member_tag",
-    "set_chat_permissions",
-    "set_chat_photo",
-    "delete_chat_photo",
-    "set_chat_ttl",
-    "set_chat_protected_content",
-    "set_send_as_chat",
-    "approve_chat_join_request",
-    "decline_chat_join_request",
-    "approve_all_chat_join_requests",
-    "decline_all_chat_join_requests",
-    "edit_chat_invite_link",
-    "revoke_chat_invite_link",
-    "delete_chat_invite_link",
-    "add_favorite_sticker",
-    "remove_favorite_sticker",
-    "add_recent_sticker",
-    "remove_recent_sticker",
-    "clear_recent_stickers",
-    "get_owned_sticker_sets",
-    "create_new_sticker_set",
-    "add_sticker_to_set",
-    "replace_sticker_in_set",
-    "delete_sticker_from_set",
-    "set_sticker_set_title",
-    "set_sticker_set_thumbnail",
-    "upload_sticker_file",
-    "add_contact",
-    "delete_contacts",
-    "import_contacts",
-    "set_contact_note",
-    "block_user",
-    "unblock_user",
-    "get_blocked_message_senders",
-    "get_archived_stories",
-    "get_pinned_stories",
-    "get_story_views",
-    "read_chat_stories",
-    "can_post_stories",
-    "send_story",
-    "forward_story",
-    "copy_story",
-    "edit_story_caption",
-    "pin_chat_stories",
-    "unpin_chat_stories",
-    "hide_chat_stories",
-    "show_chat_stories",
-    "create_folder",
-    "edit_folder",
-    "delete_folder",
-    "join_folder",
-    "leave_folder",
-    "reorder_folders",
-    "create_folder_invite_link",
-    "get_folder_invite_links",
-    "check_chat_folder_invite_link",
-    "get_chats_for_folder_invite_link",
-    "update_profile",
-    "set_profile_photo",
-    "delete_profile_photos",
-    "set_emoji_status",
-    "update_status",
-    "enable_stealth_mode",
-    "check_username",
-    "set_username",
-    "set_chat_username",
-    "create_channel",
-    "create_group",
-    "create_supergroup",
-    "delete_channel",
-    "delete_supergroup",
-    "reorder_active_usernames",
+_SPECIAL_METHODS = (
     "inline_send",
-    "bot_inline_send",
-    "bot_call",
     "module_list",
     "module_load",
     "module_unload",
@@ -256,91 +29,10 @@ ALLOWED_METHODS: tuple[str, ...] = (
     "module_deactivate",
     "raw_invoke",
 )
-
-_BLOCKED_RAW_PREFIXES = ("auth.", "payments.")
-_BLOCKED_RAW_FUNCTIONS = frozenset(
-    {
-        "account.DeleteAccount",
-        "account.ResetAuthorizations",
-        "account.SetAccountTTL",
-        "account.ChangeAuthorizationSettings",
-        "account.UpdatePasswordSettings",
-        "account.ResetPassword",
-        "account.ConfirmPhone",
-        "account.SendConfirmPhoneCode",
-    }
-)
-
-_ALLOWED_METHOD_SET = frozenset(ALLOWED_METHODS)
-_BOT_ALLOWED_METHODS = frozenset(
-    {
-        "get_me",
-        "send_message",
-        "edit_message_text",
-        "edit_message_caption",
-        "edit_message_reply_markup",
-        "edit_inline_text",
-        "edit_inline_caption",
-        "edit_inline_reply_markup",
-        "delete_messages",
-        "answer_callback_query",
-        "set_bot_commands",
-        "get_bot_commands",
-        "delete_bot_commands",
-        "send_photo",
-        "send_document",
-    }
+_MODULE_METHODS = frozenset(
+    {"module_list", "module_load", "module_unload", "module_activate", "module_deactivate"}
 )
 _DEFAULT_STREAM_LIMIT = 100
-
-
-class InlineCardStore:
-    def __init__(self, max_items: int = 256) -> None:
-        self._max_items = max_items
-        self._cards: OrderedDict[str, dict[str, Any]] = OrderedDict()
-
-    def put(self, card: dict[str, Any]) -> str:
-        token = uuid4().hex[:12]
-        self._cards[token] = card
-        while len(self._cards) > self._max_items:
-            self._cards.popitem(last=False)
-        return token
-
-    def pop(self, token: str) -> dict[str, Any] | None:
-        return self._cards.pop(token, None)
-
-
-def build_inline_keyboard(rows: Any) -> InlineKeyboardMarkup:
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("'buttons' must be a non-empty list of button rows")
-    keyboard: list[list[InlineKeyboardButton]] = []
-    for row in rows:
-        if not isinstance(row, list) or not row:
-            raise ValueError("Each button row must be a non-empty list")
-        btn_row: list[InlineKeyboardButton] = []
-        for item in row:
-            if not isinstance(item, Mapping):
-                raise ValueError("Each button must be a JSON object")
-            text = item.get("text")
-            if not isinstance(text, str) or not text:
-                raise ValueError("Each button requires non-empty 'text'")
-            url = item.get("url")
-            callback_data = item.get("callback_data")
-            has_url = isinstance(url, str) and bool(url)
-            has_cb = isinstance(callback_data, str) and bool(callback_data)
-            if has_url and has_cb:
-                raise ValueError("Button cannot specify both 'url' and 'callback_data'")
-            if has_url:
-                btn_row.append(InlineKeyboardButton(text=text, url=url))
-            elif has_cb:
-                if len(callback_data.encode("utf-8")) > 64:
-                    raise ValueError("'callback_data' must be at most 64 bytes")
-                btn_row.append(InlineKeyboardButton(text=text, callback_data=callback_data))
-            else:
-                raise ValueError("Each button requires 'url' or 'callback_data'")
-        keyboard.append(btn_row)
-    return InlineKeyboardMarkup(keyboard)
-
 
 _INPUT_MEDIA_MAP = {
     "photo": InputMediaPhoto,
@@ -453,12 +145,6 @@ def _resolve_raw_function(fn_name: str) -> Any:
     return getattr(container, cls_name, None)
 
 
-def _is_raw_blocked(fn_name: str) -> bool:
-    if fn_name in _BLOCKED_RAW_FUNCTIONS:
-        return True
-    return any(fn_name.startswith(prefix) for prefix in _BLOCKED_RAW_PREFIXES)
-
-
 def _describe_method(client: Any, name: str) -> dict[str, str]:
     if name == "raw_invoke":
         return {
@@ -470,20 +156,9 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
             "signature": "(chat_id: int | str, bot: str, query: str, index: int = 0, reply_to_message_id: int | None = None, message_thread_id: int | None = None, offset: str = '')",
             "doc": "Query an inline bot and immediately send the selected result.",
         }
-    if name == "bot_inline_send":
-        return {
-            "signature": "(chat_id: int | str, text: str, buttons: list[list[dict]], title: str = 'Menu', description: str = '', reply_to_message_id: int | None = None, message_thread_id: int | None = None)",
-            "doc": "Send an interactive inline-button card as the user account via the companion bot.",
-        }
-    if name == "bot_call":
-        allowed_list = ", ".join(sorted(_BOT_ALLOWED_METHODS))
-        return {
-            "signature": "(method: str, kwargs: dict | None = None)",
-            "doc": f"Invoke an allowlisted Bot API method ({allowed_list}).",
-        }
     if name == "module_list":
         return {"signature": "()", "doc": "List discovered/loaded userbot modules and their state."}
-    if name in {"module_load", "module_unload", "module_activate", "module_deactivate"}:
+    if name in _MODULE_METHODS:
         return {"signature": "(name: str)", "doc": f"{name.replace('_', ' ').title()} a module without restart."}
     fn = getattr(client, name, None)
     kurigram_fn = getattr(Client, name, None)
@@ -498,6 +173,16 @@ def _describe_method(client: Any, name: str) -> dict[str, str]:
     doc = inspect.getdoc(target) or (inspect.getdoc(kurigram_fn) if kurigram_fn is not None else "") or ""
     summary = doc.splitlines()[0].strip() if doc else ""
     return {"signature": str(sig), "doc": summary}
+
+
+def _discover_methods(client: Any) -> list[str]:
+    names = {
+        name
+        for name in dir(client)
+        if not name.startswith("_") and callable(getattr(client, name, None))
+    }
+    names.update(_SPECIAL_METHODS)
+    return sorted(names)
 
 
 def _ok(result: Any) -> web.Response:
@@ -517,23 +202,6 @@ async def _run_json(coro: Any) -> web.Response:
         return _err(f"{type(exc).__name__}: {exc}", 500)
 
 
-def _coerce_reply_markup(rm: Any) -> InlineKeyboardMarkup:
-    if rm == []:
-        return InlineKeyboardMarkup([])
-    if isinstance(rm, list):
-        return build_inline_keyboard(rm)
-    if isinstance(rm, Mapping):
-        rows = rm.get("inline_keyboard")
-        if rows == []:
-            return InlineKeyboardMarkup([])
-        if isinstance(rows, list):
-            return build_inline_keyboard(rows)
-        raise ValueError("Invalid 'reply_markup' dict")
-    if isinstance(rm, InlineKeyboardMarkup):
-        return rm
-    raise ValueError("Invalid 'reply_markup'")
-
-
 def _copy_opt_keys(src: Mapping[str, Any], dst: dict[str, Any]) -> None:
     for opt_key in ("reply_to_message_id", "message_thread_id"):
         if src.get(opt_key) is not None:
@@ -545,16 +213,10 @@ class MtprotoBridge:
         self,
         client: Any,
         socket_path: Path,
-        bot_client: Any = None,
-        bot_username: str | None = None,
-        card_store: InlineCardStore | None = None,
         module_manager: Any = None,
     ) -> None:
         self._client = client
         self._socket_path = Path(socket_path)
-        self._bot_client = bot_client
-        self._bot_username = bot_username
-        self._card_store = card_store if card_store is not None else InlineCardStore()
         self._module_manager = module_manager
         self._runner: web.AppRunner | None = None
 
@@ -586,7 +248,7 @@ class MtprotoBridge:
         self._socket_path.unlink(missing_ok=True)
 
     async def _handle_methods(self, _request: web.Request) -> web.Response:
-        methods = {name: _describe_method(self._client, name) for name in ALLOWED_METHODS}
+        methods = {name: _describe_method(self._client, name) for name in _discover_methods(self._client)}
         return web.json_response({"methods": methods})
 
     async def _handle_call(self, request: web.Request) -> web.Response:
@@ -599,11 +261,8 @@ class MtprotoBridge:
             return _err("Request body must be a JSON object")
 
         method = payload.get("method")
-        if not isinstance(method, str) or not method:
+        if not isinstance(method, str) or not method or method.startswith("_"):
             return _err("Missing or invalid 'method'")
-
-        if method not in _ALLOWED_METHOD_SET:
-            return _err(f"Method '{method}' is not allowed", 403)
 
         kwargs = payload.get("kwargs")
         if kwargs is None:
@@ -613,11 +272,7 @@ class MtprotoBridge:
 
         if method == "inline_send":
             return await self._handle_inline_send(kwargs)
-        if method == "bot_inline_send":
-            return await self._handle_bot_inline_send(kwargs)
-        if method == "bot_call":
-            return await self._handle_bot_call(kwargs)
-        if method in {"module_list", "module_load", "module_unload", "module_activate", "module_deactivate"}:
+        if method in _MODULE_METHODS:
             return await self._handle_module_method(method, kwargs)
         if method == "raw_invoke":
             return await self._handle_raw_invoke(kwargs)
@@ -656,8 +311,6 @@ class MtprotoBridge:
         fn_name = kwargs.get("fn")
         if not isinstance(fn_name, str) or not fn_name:
             return _err("Missing or invalid 'fn'")
-        if _is_raw_blocked(fn_name):
-            return _err(f"Raw function '{fn_name}' is not allowed", 403)
         tl_cls = _resolve_raw_function(fn_name)
         if tl_cls is None:
             return _err(f"Unknown raw function '{fn_name}'")
@@ -712,77 +365,6 @@ class MtprotoBridge:
         except Exception as exc:
             return _err(f"{type(exc).__name__}: {exc}", 500)
 
-    async def _handle_bot_inline_send(self, kwargs: dict[str, Any]) -> web.Response:
-        if self._bot_client is None or not self._bot_username:
-            return _err("Bot API is not configured (BOT_TOKEN unset)", 503)
-
-        chat_id = kwargs.get("chat_id")
-        text = kwargs.get("text")
-        buttons = kwargs.get("buttons")
-        if chat_id is None or chat_id == "" or not isinstance(text, str) or not text:
-            return _err("Missing or invalid 'chat_id' or 'text'")
-
-        try:
-            build_inline_keyboard(buttons)
-        except ValueError as exc:
-            return _err(str(exc))
-
-        token = self._card_store.put(
-            {
-                "text": text,
-                "buttons": buttons,
-                "title": str(kwargs.get("title") or "Menu"),
-                "description": str(kwargs.get("description") or ""),
-            }
-        )
-        inline_kwargs: dict[str, Any] = {"chat_id": chat_id, "bot": self._bot_username, "query": f"__cc:{token}"}
-        _copy_opt_keys(kwargs, inline_kwargs)
-        return await self._handle_inline_send(inline_kwargs)
-
-    async def _handle_bot_call(self, kwargs: dict[str, Any]) -> web.Response:
-        if self._bot_client is None:
-            return _err("Bot API is not configured (BOT_TOKEN unset)", 503)
-
-        bot_method = kwargs.get("method")
-        if not isinstance(bot_method, str) or not bot_method:
-            return _err("Missing or invalid 'method'")
-        if bot_method not in _BOT_ALLOWED_METHODS:
-            return _err(f"Bot method '{bot_method}' is not allowed", 403)
-
-        bot_kwargs = kwargs.get("kwargs")
-        if bot_kwargs is None:
-            bot_kwargs = {}
-        if not isinstance(bot_kwargs, dict):
-            return _err("'kwargs' must be a JSON object")
-
-        fn = getattr(self._bot_client, bot_method, None)
-        if not callable(fn):
-            return _err(f"Bot client does not implement '{bot_method}'", 501)
-
-        call_kwargs = dict(bot_kwargs)
-        if call_kwargs.get("reply_markup") is not None:
-            try:
-                call_kwargs["reply_markup"] = _coerce_reply_markup(call_kwargs["reply_markup"])
-            except ValueError as exc:
-                return _err(str(exc))
-
-        if bot_method == "set_bot_commands" and isinstance(call_kwargs.get("commands"), list):
-            coerced_cmds: list[BotCommand] = []
-            for cmd in call_kwargs["commands"]:
-                if isinstance(cmd, BotCommand):
-                    coerced_cmds.append(cmd)
-                elif isinstance(cmd, Mapping) and isinstance(cmd.get("command"), str) and isinstance(cmd.get("description"), str):
-                    coerced_cmds.append(BotCommand(command=cmd["command"], description=cmd["description"]))
-                else:
-                    return _err("Each command requires 'command' and 'description'")
-            call_kwargs["commands"] = coerced_cmds
-
-        async def _exec() -> Any:
-            result = fn(**call_kwargs)
-            return await result if inspect.isawaitable(result) else result
-
-        return await _run_json(_exec())
-
     async def _handle_module_method(self, method: str, kwargs: dict[str, Any]) -> web.Response:
         if self._module_manager is None:
             return _err("ModuleManager is not configured", 503)
@@ -798,5 +380,3 @@ class MtprotoBridge:
             return _err(str(exc))
         except (FileNotFoundError, KeyError) as exc:
             return _err(str(exc), 404)
-        except Exception as exc:
-            return _err(f"{type(exc).__name__}: {exc}", 500)

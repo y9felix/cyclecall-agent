@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import aiohttp
 from pyrogram import types
 
-from cyclecall_agent.mtproto_bridge import ALLOWED_METHODS, MtprotoBridge
+from cyclecall_agent.mtproto_bridge import MtprotoBridge
 
 
 class _FakeChatType(Enum):
@@ -100,7 +100,7 @@ def _unix_session(socket_path: Path) -> aiohttp.ClientSession:
     return aiohttp.ClientSession(connector=aiohttp.UnixConnector(path=str(socket_path)))
 
 
-async def test_lists_curated_methods(tmp_path: Path):
+async def test_lists_discovered_methods(tmp_path: Path):
     socket_path = tmp_path / "b.sock"
     client = _FakeClient()
     bridge = MtprotoBridge(client=client, socket_path=socket_path)
@@ -114,34 +114,17 @@ async def test_lists_curated_methods(tmp_path: Path):
         methods = data["methods"]
         expected = {
             "get_me",
-            "get_dialogs",
             "get_chat",
             "get_chat_history",
-            "search_messages",
-            "get_messages",
-            "send_message",
-            "send_document",
-            "send_photo",
-            "edit_message_text",
-            "delete_messages",
-            "forward_messages",
-            "send_reaction",
-            "get_chat_members",
-            "get_chat_member",
-            "join_chat",
-            "leave_chat",
             "download_media",
-            "get_inline_bot_results",
-            "send_inline_bot_result",
-            "request_callback_answer",
-            "send_audio",
-            "send_video",
-            "get_users",
-            "get_forum_topics",
+            "send_media_group",
+            "edit_message_media",
+            "invoke",
+            "inline_send",
+            "raw_invoke",
+            "module_list",
         }
-        assert expected.issubset(set(ALLOWED_METHODS))
-        assert "log_out" not in ALLOWED_METHODS
-        assert set(methods.keys()) == set(ALLOWED_METHODS)
+        assert expected.issubset(set(methods.keys()))
         assert "chat_id" in methods["get_chat"]["signature"]
         assert methods["get_chat"]["doc"]
     finally:
@@ -216,21 +199,20 @@ async def test_executes_allowed_method_and_serializes_result(tmp_path: Path):
         await bridge.stop()
 
 
-async def test_rejects_unlisted_method_with_403(tmp_path: Path):
+async def test_rejects_private_method_with_400(tmp_path: Path):
     socket_path = tmp_path / "b.sock"
     client = _FakeClient()
     bridge = MtprotoBridge(client=client, socket_path=socket_path)
     await bridge.start()
     try:
         async with _unix_session(socket_path) as session:
-            for forbidden in ("log_out", "delete_account", "__class__"):
-                async with session.post(
-                    "http://localhost/call",
-                    json={"method": forbidden, "kwargs": {}},
-                ) as resp:
-                    assert resp.status == 403
-                    body = await resp.json()
-                    assert "error" in body
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "__class__", "kwargs": {}},
+            ) as resp:
+                assert resp.status == 400
+                body = await resp.json()
+                assert "error" in body
         assert client.calls == []
     finally:
         await bridge.stop()
@@ -281,7 +263,7 @@ async def test_cli_methods_and_call(tmp_path: Path):
         call_json = json.loads(out_call)
         assert call_json["result"]["id"] == 6323172
 
-        rc_forbidden, _, _ = await _run_cli("call", "log_out", env=env)
+        rc_forbidden, _, _ = await _run_cli("call", "__class__", env=env)
         assert rc_forbidden != 0
     finally:
         await bridge.stop()
@@ -302,7 +284,7 @@ async def test_cli_uses_xdg_runtime_dir_default(tmp_path: Path):
         await bridge.stop()
 
 
-async def test_raw_invoke_allowed_and_blocked(tmp_path: Path):
+async def test_raw_invoke_no_denylist(tmp_path: Path):
     socket_path = tmp_path / "b.sock"
     client = _FakeClient()
     bridge = MtprotoBridge(client=client, socket_path=socket_path)
@@ -320,12 +302,11 @@ async def test_raw_invoke_allowed_and_blocked(tmp_path: Path):
                 payload = await resp.json()
                 assert payload["result"] == {"gifs": []}
 
-            for blocked in ("auth.LogOut", "account.DeleteAccount", "payments.SendPaymentForm"):
-                async with session.post(
-                    "http://localhost/call",
-                    json={"method": "raw_invoke", "kwargs": {"fn": blocked, "kwargs": {}}},
-                ) as resp:
-                    assert resp.status == 403
+            async with session.post(
+                "http://localhost/call",
+                json={"method": "raw_invoke", "kwargs": {"fn": "auth.LogOut", "kwargs": {}}},
+            ) as resp:
+                assert resp.status == 200
     finally:
         await bridge.stop()
 
@@ -406,11 +387,6 @@ async def test_coerces_input_media_dicts_for_media_group_and_edit(tmp_path: Path
                 assert resp.status == 400
     finally:
         await bridge.stop()
-
-
-def test_expanded_methods_present_in_allowlist():
-    for name in ("compose_text_with_ai", "set_slow_mode", "get_owned_sticker_sets", "send_story", "send_checklist", "inline_send"):
-        assert name in ALLOWED_METHODS
 
 
 async def test_inline_send_success_and_errors(tmp_path):
@@ -494,212 +470,6 @@ async def test_inline_send_success_and_errors(tmp_path):
     finally:
         await bridge.stop()
 
-
-
-async def test_bot_inline_send_and_bot_call(tmp_path):
-    from cyclecall_agent.mtproto_bridge import InlineCardStore
-
-    class _UserClient:
-        def __init__(self):
-            self.calls = []
-
-        async def get_inline_bot_results(self, **kwargs):
-            self.calls.append(("get_inline_bot_results", kwargs))
-            return SimpleNamespace(query_id=444, results=[SimpleNamespace(id="art-0")])
-
-        async def send_inline_bot_result(self, **kwargs):
-            self.calls.append(("send_inline_bot_result", kwargs))
-            return SimpleNamespace(id=777, chat_id=kwargs["chat_id"])
-
-    class _BotClient:
-        def __init__(self):
-            self.calls = []
-
-        async def edit_inline_text(self, **kwargs):
-            self.calls.append(("edit_inline_text", kwargs))
-            return True
-
-    user_client = _UserClient()
-    bot_client = _BotClient()
-    card_store = InlineCardStore()
-
-    sock_no_bot = tmp_path / "nobot.sock"
-    bridge_no_bot = MtprotoBridge(client=user_client, socket_path=sock_no_bot)
-    await bridge_no_bot.start()
-    try:
-        connector = aiohttp.UnixConnector(path=str(sock_no_bot))
-        async with aiohttp.ClientSession(connector=connector) as session:
-            async with session.post(
-                "http://localhost/call",
-                json={"method": "bot_inline_send", "kwargs": {"chat_id": 1, "text": "hi", "buttons": [[{"text": "ok", "callback_data": "go"}]]}},
-            ) as resp:
-                assert resp.status == 503
-            async with session.post(
-                "http://localhost/call",
-                json={"method": "bot_call", "kwargs": {"method": "get_me", "kwargs": {}}},
-            ) as resp:
-                assert resp.status == 503
-    finally:
-        await bridge_no_bot.stop()
-
-    sock = tmp_path / "bot.sock"
-    bridge = MtprotoBridge(
-        client=user_client,
-        socket_path=sock,
-        bot_client=bot_client,
-        bot_username="cyclecall_helper_bot",
-        card_store=card_store,
-    )
-    await bridge.start()
-    try:
-        connector = aiohttp.UnixConnector(path=str(sock))
-        async with aiohttp.ClientSession(connector=connector) as session:
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_inline_send",
-                    "kwargs": {
-                        "chat_id": -100123,
-                        "text": "Pick one",
-                        "buttons": [[{"text": "Go", "callback_data": "act:go"}, {"text": "Docs", "url": "https://example.com"}]],
-                        "reply_to_message_id": 9,
-                    },
-                },
-            ) as resp:
-                assert resp.status == 200
-                body = await resp.json()
-                assert body["ok"] is True
-                assert body["result"]["id"] == 777
-                query_arg = user_client.calls[0][1]["query"]
-                assert query_arg.startswith("__cc:")
-                token = query_arg.split(":", 1)[1]
-                card = card_store.pop(token)
-                assert card is not None
-                assert card["text"] == "Pick one"
-                assert card["buttons"][0][0]["callback_data"] == "act:go"
-
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_inline_send",
-                    "kwargs": {"chat_id": -100123, "text": "bad", "buttons": [[{"text": "broken"}]]},
-                },
-            ) as resp:
-                assert resp.status == 400
-
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_call",
-                    "kwargs": {
-                        "method": "edit_inline_text",
-                        "kwargs": {
-                            "inline_message_id": "imsg-1",
-                            "text": "Updated",
-                            "reply_markup": [[{"text": "Done", "callback_data": "done"}]],
-                        },
-                    },
-                },
-            ) as resp:
-                assert resp.status == 200
-                called_method, called_kwargs = bot_client.calls[-1]
-                assert called_method == "edit_inline_text"
-                assert isinstance(called_kwargs["reply_markup"], types.InlineKeyboardMarkup)
-
-            async with session.post(
-                "http://localhost/call",
-                json={"method": "bot_call", "kwargs": {"method": "log_out", "kwargs": {}}},
-            ) as resp:
-                assert resp.status == 403
-    finally:
-        await bridge.stop()
-
-
-async def test_bot_call_coerces_commands_empty_markup_and_validates_buttons(tmp_path):
-    class _UserClient:
-        pass
-
-    class _BotClient:
-        def __init__(self):
-            self.calls = []
-
-        async def set_bot_commands(self, **kwargs):
-            self.calls.append(("set_bot_commands", kwargs))
-            return True
-
-        async def edit_inline_reply_markup(self, **kwargs):
-            self.calls.append(("edit_inline_reply_markup", kwargs))
-            return True
-
-    bot_client = _BotClient()
-    sock = tmp_path / "bot2.sock"
-    bridge = MtprotoBridge(
-        client=_UserClient(),
-        socket_path=sock,
-        bot_client=bot_client,
-        bot_username="helper_bot",
-    )
-    await bridge.start()
-    try:
-        connector = aiohttp.UnixConnector(path=str(sock))
-        async with aiohttp.ClientSession(connector=connector) as session:
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_call",
-                    "kwargs": {
-                        "method": "set_bot_commands",
-                        "kwargs": {"commands": [{"command": "ping", "description": "Check"}]},
-                    },
-                },
-            ) as resp:
-                assert resp.status == 200
-                cmds = bot_client.calls[-1][1]["commands"]
-                assert isinstance(cmds[0], types.BotCommand)
-                assert cmds[0].command == "ping"
-
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_call",
-                    "kwargs": {
-                        "method": "edit_inline_reply_markup",
-                        "kwargs": {"inline_message_id": "im-1", "reply_markup": []},
-                    },
-                },
-            ) as resp:
-                assert resp.status == 200
-                rm = bot_client.calls[-1][1]["reply_markup"]
-                assert isinstance(rm, types.InlineKeyboardMarkup)
-                assert rm.inline_keyboard == []
-
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_inline_send",
-                    "kwargs": {
-                        "chat_id": 1,
-                        "text": "hi",
-                        "buttons": [[{"text": "Both", "url": "https://a.com", "callback_data": "x"}]],
-                    },
-                },
-            ) as resp:
-                assert resp.status == 400
-
-            async with session.post(
-                "http://localhost/call",
-                json={
-                    "method": "bot_inline_send",
-                    "kwargs": {
-                        "chat_id": 1,
-                        "text": "hi",
-                        "buttons": [[{"text": "Long", "callback_data": "a" * 65}]],
-                    },
-                },
-            ) as resp:
-                assert resp.status == 400
-    finally:
-        await bridge.stop()
 
 
 async def test_bridge_module_lifecycle_methods(tmp_path):

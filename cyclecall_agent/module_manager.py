@@ -14,7 +14,6 @@ from typing import Any
 from pyrogram.enums import ParseMode
 
 from cyclecall_agent.config import Config
-from cyclecall_agent.mtproto_bridge import InlineCardStore
 from cyclecall_agent.store import ConversationStore
 
 
@@ -23,7 +22,7 @@ _MODULE_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*$")
 _CMD_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
 _DOT_CMD_RE = re.compile(r"^\.([A-Za-z0-9_]+)(?:\s+(.*))?$", re.DOTALL)
 _BUILTIN_DOCS: dict[str, str] = {
-    "modules": "list modules or show details (.modules [name])",
+    "modules": "list modules",
     "load": "load or reload a module (.load <name>)",
     "unload": "unload a module (.unload <name>)",
     "activate": "enable a module (.activate <name>)",
@@ -92,14 +91,6 @@ class _WatcherEntry:
     doc: str = ""
 
 
-@dataclass(frozen=True)
-class _CallbackEntry:
-    module_name: str
-    prefix: str
-    handler: Callable[[Any, Any], Any]
-    allow_others: bool
-
-
 @dataclass
 class _LoadedModule:
     name: str
@@ -117,20 +108,13 @@ class ModuleContext:
         client: Any,
         store: ConversationStore,
         config: Config,
-        card_store: InlineCardStore,
-        bot_client: Any = None,
-        bot_username: str | None = None,
     ) -> None:
         self.name = name
         self.client = client
         self.store = store
         self.config = config
-        self.card_store = card_store
-        self.bot_client = bot_client
-        self.bot_username = bot_username
         self._commands: list[_CommandEntry] = []
         self._watchers: list[_WatcherEntry] = []
-        self._callbacks: list[_CallbackEntry] = []
 
     def command(
         self,
@@ -174,51 +158,18 @@ class ModuleContext:
 
         return decorator
 
-    def on_callback(
-        self,
-        prefix: str = "",
-        allow_others: bool = False,
-    ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
-        def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-            self._callbacks.append(
-                _CallbackEntry(
-                    module_name=self.name,
-                    prefix=prefix,
-                    handler=fn,
-                    allow_others=allow_others,
-                )
-            )
-            return fn
-
-        return decorator
-
-
 class ModuleManager:
     def __init__(
         self,
         config: Config,
         client: Any,
         store: ConversationStore,
-        card_store: InlineCardStore | None = None,
-        bot_client: Any = None,
-        bot_username: str | None = None,
     ) -> None:
         self.config = config
         self.client = client
         self.store = store
-        self.card_store = card_store if card_store is not None else InlineCardStore()
-        self.bot_client = bot_client
-        self.bot_username = bot_username
         self._modules: dict[str, _LoadedModule] = {}
         self._lifecycle_lock = asyncio.Lock()
-
-    def set_bot(self, bot_client: Any, bot_username: str | None) -> None:
-        self.bot_client = bot_client
-        self.bot_username = bot_username
-        for entry in self._modules.values():
-            if entry.context is not None:
-                entry.context.bot_client = bot_client
-                entry.context.bot_username = bot_username
 
     def _module_path(self, name: str) -> Path:
         valid = _validate_module_name(name)
@@ -260,9 +211,6 @@ class ModuleManager:
             client=self.client,
             store=self.store,
             config=self.config,
-            card_store=self.card_store,
-            bot_client=self.bot_client,
-            bot_username=self.bot_username,
         )
         setup = getattr(entry.module, "setup", None)
         if not callable(setup):
@@ -276,8 +224,6 @@ class ModuleManager:
         persisted = self.store.get_module_active(name)
         mod = entry.module if entry is not None else None
         description = _module_meta_str(mod, "__description__") or _first_doc_line(mod)
-        version = _module_meta_str(mod, "__version__")
-        author = _module_meta_str(mod, "__author__")
         commands = [c.command for c in entry.context._commands] if entry and entry.context else []
         command_docs = (
             [{"command": c.command, "doc": c.doc} for c in entry.context._commands]
@@ -295,8 +241,6 @@ class ModuleManager:
             "active": entry.active if entry is not None else False,
             "persisted_active": persisted,
             "description": description,
-            "version": version,
-            "author": author,
             "commands": commands,
             "command_docs": command_docs,
             "watchers": watchers,
@@ -443,29 +387,6 @@ class ModuleManager:
         lines.append("\n\n".join(blocks))
         return f"<blockquote expandable>{'\n'.join(lines)}</blockquote>"
 
-    def _format_module_detail(self, name: str) -> str:
-        valid = _validate_module_name(name)
-        mods = {m["name"]: m for m in self.list_modules()}
-        info = mods.get(valid)
-        if info is None:
-            raise FileNotFoundError(f"Module '{valid}' not found")
-        state = "active" if info["active"] else ("loaded" if info["loaded"] else "unloaded")
-        lines = [f"<b>{html.escape(info['name'])}</b> <i>({state})</i>"]
-        if info["description"]:
-            lines.append(html.escape(info["description"]))
-        meta = []
-        if info["version"]:
-            meta.append(f"version: {html.escape(info['version'])}")
-        if info["author"]:
-            meta.append(f"author: {html.escape(info['author'])}")
-        if meta:
-            lines.append(f"<i>{' | '.join(meta)}</i>")
-        entries = self._format_module_entries(info)
-        if entries:
-            lines.append("")
-            lines.extend(entries)
-        return "\n".join(lines)
-
     async def _handle_builtin(self, client: Any, message: Any, cmd: str, args: str) -> None:
         chat_id = getattr(getattr(message, "chat", None), "id", None)
         if chat_id is None:
@@ -477,7 +398,7 @@ class ModuleManager:
         target = args.strip().split()[0] if args.strip() else ""
         try:
             if cmd == "modules":
-                text = self._format_module_detail(target) if target else self._format_modules_index()
+                text = self._format_modules_index()
                 reply_kwargs["parse_mode"] = ParseMode.HTML
             elif not target:
                 text = f"Usage: .{cmd} <module>"
@@ -551,23 +472,4 @@ class ModuleManager:
                     continue
                 self._schedule_watcher(entry, watcher, client, message)
 
-        return False
-
-    async def dispatch_callback(self, bot_client: Any, callback_query: Any) -> bool:
-        from_user = getattr(callback_query, "from_user", None)
-        uid = getattr(from_user, "id", None)
-        data = str(getattr(callback_query, "data", "") or "")
-        for entry in list(self._modules.values()):
-            if not entry.active or entry.context is None:
-                continue
-            for cb in entry.context._callbacks:
-                if cb.prefix and not data.startswith(cb.prefix):
-                    continue
-                if not cb.allow_others and uid != self.config.allowed_user_id:
-                    continue
-                try:
-                    await _maybe_await(cb.handler, bot_client, callback_query)
-                except Exception:
-                    logger.exception("Callback handler failed in module '%s'", entry.name)
-                return True
         return False
