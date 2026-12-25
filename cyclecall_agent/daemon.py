@@ -2,6 +2,7 @@ import asyncio
 import logging
 from pathlib import Path
 import re
+import textwrap
 from typing import Any
 from uuid import uuid4
 
@@ -151,6 +152,10 @@ _RAW_ENTITY_TYPES: dict[str, MessageEntityType] = {
 }
 
 
+def _visual_line_count(text: str, width: int = 40) -> int:
+    return sum(len(textwrap.wrap(line, width=width)) or 1 for line in text.splitlines())
+
+
 async def _prepare_final_message(
     client: Any,
     text: str,
@@ -190,11 +195,12 @@ async def _prepare_final_message(
                 )
             )
 
-    max_entities = 99 if (not has_blockquote and len(plain_text.splitlines()) > max_lines) else 100
+    visual_lines = _visual_line_count(plain_text)
+    max_entities = 99 if (not has_blockquote and visual_lines > max_lines) else 100
     if len(plain_text) > limit or len(entities) > max_entities:
         return text, {}, True
 
-    if len(plain_text.splitlines()) <= max_lines:
+    if visual_lines <= max_lines:
         return text, {}, False
 
     if not has_blockquote and plain_text:

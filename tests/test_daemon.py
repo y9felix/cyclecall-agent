@@ -540,3 +540,12 @@ async def test_prepare_final_message_strips_file_links():
     assert text == "See `foo.py` for details."
     assert kwargs == {}
     assert send_as_md is False
+
+
+async def test_prepare_final_message_collapses_wrapped_visual_lines():
+    raw = "\n".join(f"item {i}: " + "word " * 11 for i in range(10))
+    text, kwargs, send_as_md = await _prepare_final_message(None, raw)
+    assert send_as_md is False
+    assert kwargs["parse_mode"] == ParseMode.DISABLED
+    bq = next(e for e in kwargs["entities"] if e.type == MessageEntityType.BLOCKQUOTE)
+    assert bq.expandable is True
