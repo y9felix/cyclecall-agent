@@ -17,7 +17,7 @@ description: Use when executing tasks triggered via Telegram (cyclecall-agent), 
 - Use `recent_messages` and `reply_context.downloaded_path` (via `read_file`) from the prompt before calling `cyclecall-tg`.
 - Call `cyclecall-tg call <method> '<json>'` directly from the cheat-sheet below. Skip `cyclecall-tg methods` for common tasks (ping/reply/history/media/users) — run it only when you need a rare method.
 - For sending an inline bot result, use `inline_send` in **one** call.
-- `jq` is not installed. When chaining calls or parsing JSON, use a `python3 - <<'EOF'` heredoc instead of `python3 -c` (avoids shell-quoting and f-string backslash `SyntaxError`s):
+- Use `jq` for JSON filtering. When chaining multiple calls, use a `python3 - <<'EOF'` heredoc instead of `python3 -c` (avoids shell-quoting and f-string backslash `SyntaxError`s):
 
 ```sh
 python3 - <<'EOF'
@@ -43,7 +43,7 @@ Any public Kurigram `Client` method works via `cyclecall-tg call <method> '<json
 - **Send / act:**
   - `send_photo` `{"chat_id": <id>, "photo": "/abs/path", "reply_to_message_id": <id>, "caption": "..."}` (always include `reply_to_message_id` when replying)
   - `send_document` `{"chat_id": <id>, "document": "/abs/path", "reply_to_message_id": <id>, "message_thread_id": <id>, "caption": "..."}` (always include `reply_to_message_id` when replying)
-  - `send_media_group` `{"chat_id": <id>, "media": [{"type": "photo", "media": "/abs/path", "caption": "..."}], "message_thread_id": <id>}` (do NOT pass `reply_to_message_id` — Kurigram rejects it; `reply_parameters` dicts are not coerced)
+  - `send_media_group` `{"chat_id": <id>, "media": [{"type": "photo", "media": "/abs/path", "caption": "..."}], "reply_to_message_id": <id>, "message_thread_id": <id>}`
   - `send_reaction` `{"chat_id": <id>, "message_id": <id>, "emoji": "👍"}`
   - `forward_messages` `{"chat_id": <to_id>, "from_chat_id": <from_id>, "message_ids": [<id>]}`
 - **Inline bots:**
@@ -51,7 +51,7 @@ Any public Kurigram `Client` method works via `cyclecall-tg call <method> '<json
   - `get_inline_bot_results` `{"bot": "<username>", "query": "..."}`
   - `send_inline_bot_result` `{"chat_id": <id>, "query_id": <int>, "result_id": "<str>", "reply_to_message_id": <id>}`
 - **Raw MTProto:**
-  - `raw_invoke` `{"fn": "messages.GetSavedGifs", "kwargs": {"hash": 0}}` (always pass both `fn` and `kwargs`, plus `random_id` when TL requires it; auto-resolves only scalar int/str keys `peer`, `channel`, `from_peer`, `to_peer`, `user_id` and ISO `schedule_date` — NOT `id` lists or nested TL dicts; prefer high-level methods like `get_users` instead)
+  - `raw_invoke` `{"fn": "messages.GetSavedGifs", "kwargs": {"hash": 0}}` (pass `random_id` when TL requires it; auto-resolves only scalar int/str keys `peer`, `channel`, `from_peer`, `to_peer`, `user_id` and ISO `schedule_date` — NOT `id` lists or nested TL dicts; prefer high-level methods like `get_users` instead)
 - **Modules:**
   - `module_list` `{}` / `module_load` `{"name": "<mod>"}` / `module_unload` `{"name": "<mod>"}` / `module_activate` `{"name": "<mod>"}` / `module_deactivate` `{"name": "<mod>"}`
 

@@ -150,9 +150,7 @@ Define `teardown(ctx)` only when you registered something `setup` must undo.
 ```
 
 Then hot-load it: `.load <name>`, check `.modules` for the description and
-command docs, and run each command once, including a bad-argument case. In your
-Telegram reply, reference modules as plain `` `modules/<name>.py` `` — never as
-`file:///` Markdown links.
+command docs, and run each command once, including a bad-argument case.
 
 ## Checklist
 
