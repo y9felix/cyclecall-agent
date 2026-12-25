@@ -6,7 +6,7 @@ from cyclecall_agent.config import DEFAULT_ALLOWED_USER_ID, DEFAULT_SELF_USER_ID
 
 
 _TRIGGER_RE = re.compile(
-    r"^(?:(?P<topic>[A-Za-zА-Яа-яЁё0-9_-]+)\s+)?(?:раб|slave)\b[\s,:;-]*(?P<body>.*)$",
+    r"^раб\b[\s,:;-]*(?P<body>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -149,12 +149,7 @@ def parse_trigger(
         return None
 
     if match is not None:
-        topic = match.group("topic")
-        body = match.group("body").strip()
-        if topic:
-            prompt = f"Use skill/topic '{topic}': {body}" if body else f"Use skill/topic '{topic}'"
-        else:
-            prompt = body
+        prompt = match.group("body").strip()
     else:
         prompt = raw_text
 

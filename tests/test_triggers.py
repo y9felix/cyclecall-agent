@@ -40,7 +40,7 @@ def test_ignores_anonymous_and_other_users():
 
     anon_prefix = _msg(from_user=None, text="раб привет")
     anon_reply = _msg(from_user=None, text="продолжай", reply_to_message=self_reply, reply_to_message_id=5)
-    other_prefix = _msg(from_user=SimpleNamespace(id=999, username="stranger"), text="slave, hi")
+    other_prefix = _msg(from_user=SimpleNamespace(id=999, username="stranger"), text="раб, hi")
     other_reply = _msg(
         from_user=SimpleNamespace(id=999, username="stranger"),
         text="continue",
@@ -59,19 +59,10 @@ def test_ignores_anonymous_and_other_users():
     assert parse_trigger(allowed_no_trigger) is None
 
 
-def test_matches_russian_and_english_prefixes():
+def test_matches_russian_prefix_only():
     allowed = SimpleNamespace(id=6323172, username="felix")
 
     ru = parse_trigger(_msg(message_id=1, from_user=allowed, text="раб привет"))
-    en = parse_trigger(_msg(message_id=2, from_user=allowed, text="Slave, hi"))
-    topic = parse_trigger(
-        _msg(
-            message_id=3,
-            from_user=allowed,
-            text="plugins slave, analyze",
-            message_thread_id=77,
-        )
-    )
     multiline_caption = parse_trigger(
         _msg(
             message_id=4,
@@ -89,24 +80,6 @@ def test_matches_russian_and_english_prefixes():
         reply_to_message_id=None,
         reply_context=None,
     )
-    assert en == TriggeredMessage(
-        chat_id=-100123,
-        message_id=2,
-        thread_id=None,
-        prompt="hi",
-        is_reply_to_self=False,
-        reply_to_message_id=None,
-        reply_context=None,
-    )
-    assert topic == TriggeredMessage(
-        chat_id=-100123,
-        message_id=3,
-        thread_id=77,
-        prompt="Use skill/topic 'plugins': analyze",
-        is_reply_to_self=False,
-        reply_to_message_id=None,
-        reply_context=None,
-    )
     assert multiline_caption == TriggeredMessage(
         chat_id=-100123,
         message_id=4,
@@ -116,6 +89,21 @@ def test_matches_russian_and_english_prefixes():
         reply_to_message_id=None,
         reply_context=None,
     )
+    assert parse_trigger(_msg(message_id=2, from_user=allowed, text="Slave, hi")) is None
+    assert (
+        parse_trigger(
+            _msg(
+                message_id=3,
+                from_user=allowed,
+                text="plugins slave, analyze",
+                message_thread_id=77,
+            )
+        )
+        is None
+    )
+    assert parse_trigger(_msg(message_id=5, from_user=allowed, text="пинг раб")) is None
+    assert parse_trigger(_msg(message_id=6, from_user=allowed, text="ёж раб привет")) is None
+    assert parse_trigger(_msg(message_id=7, from_user=allowed, text="работа привет")) is None
 
 
 def test_matches_reply_to_self():
@@ -161,7 +149,7 @@ def test_matches_reply_to_self():
         _msg(
             message_id=44,
             from_user=allowed,
-            text="slave, retry",
+            text="раб, retry",
             reply_to_message=self_msg,
         )
     )
@@ -187,7 +175,7 @@ def test_extracts_replied_to_other_user_and_media():
         _msg(
             message_id=89,
             from_user=allowed,
-            text="slave, check",
+            text="раб, check",
             reply_to_message=other_msg,
             reply_to_message_id=88,
         )
@@ -292,13 +280,6 @@ def test_ignores_outgoing_message_and_matches_outgoing_reply_target():
     assert triggered is not None
     assert triggered.is_reply_to_self is True
     assert triggered.reply_to_message_id == 201
-
-
-def test_matches_russian_yo_in_topic_prefix():
-    allowed = SimpleNamespace(id=6323172, username="felix")
-    triggered = parse_trigger(_msg(message_id=300, from_user=allowed, text="ёж раб привет"))
-    assert triggered is not None
-    assert triggered.prompt == "Use skill/topic 'ёж': привет"
 
 
 def test_parses_clear_command_from_allowed_user_only():
